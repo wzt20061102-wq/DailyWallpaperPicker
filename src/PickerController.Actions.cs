@@ -38,14 +38,14 @@ namespace DailyWallpaperPicker
             Notify();
             try
             {
-                await VerifyCandidate(c,batch).ConfigureAwait(false);
+                string project=await VerifyCandidate(c,batch).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
                 lock(sync)
                 {
                     if(epoch!=previewEpoch)return;
                     if(batch!=state.BatchId||batch!=Schedule.Due(UtcNow))throw new IOException("候选已更新，请重新选择。");
                 }
-                await wallpaper.Preview(c.ProjectPath).ConfigureAwait(false);
+                await wallpaper.Preview(project).ConfigureAwait(false);
                 lock(sync)
                 {
                     if(epoch!=previewEpoch||batch!=state.BatchId||batch!=Schedule.Due(UtcNow))wallpaper.HidePreview();
@@ -109,11 +109,11 @@ namespace DailyWallpaperPicker
             Notify();
             try
             {
-                await VerifyCandidate(c,batch).ConfigureAwait(false);
+                string project=await VerifyCandidate(c,batch).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
                 lock(sync)if(state.BatchId!=batch||batch!=Schedule.Due(UtcNow))throw new IOException("候选已更新，请重新选择。");
                 wallpaper.HidePreview();
-                await wallpaper.Apply(c.ProjectPath).ConfigureAwait(false);
+                await wallpaper.Apply(project).ConfigureAwait(false);
             }
             catch(OperationCanceledException)
             {
@@ -226,11 +226,13 @@ namespace DailyWallpaperPicker
                 }
             }
         }
-        async Task VerifyCandidate(Candidate candidate,string batch)
+        async Task<string> VerifyCandidate(Candidate candidate,string batch)
         {
             try
             {
-                await Task.Run(()=>CacheStore.Verify(candidate.CachePath)).ConfigureAwait(false);
+                string directory=OwnedCachePath(candidate.Id,candidate.CachePath);
+                if(!SamePath(candidate.ProjectPath,Path.Combine(directory,"project.json")))throw new IOException("壁纸项目文件与缓存不一致。");
+                return await VerifySafeCacheAsync(directory).ConfigureAwait(false);
             }
             catch(IOException ex)
             {
@@ -238,7 +240,7 @@ namespace DailyWallpaperPicker
                 {
                     c.Ready=false;
                     c.Stage=DownloadStage.Failed;
-                    c.Status="缓存校验失败，请点重试";
+                    c.Status=ex is WallpaperSafetyException?"壁纸未通过安全检查":"缓存校验失败，请点重试";
                     c.Error=ex.Message;
                 });
                 throw;

@@ -164,9 +164,7 @@ internal static class SteamWorker
                 if (!Native.SteamAPI_ISteamUGC_AddRequiredTag(ugc, query, "Everyone"))
                     throw new InvalidOperationException("Could not set the Everyone query tag.");
             }
-            ulong call = Native.SteamAPI_ISteamUGC_SendQueryUGCRequest(ugc, query);
-            if (call == 0) throw new InvalidOperationException("SendQueryUGCRequest failed.");
-            QueryCompleted completed = WaitQuery(call, query, TimeSpan.FromSeconds(120));
+            QueryCompleted completed = SendQuery(query);
             List<Item> items = new List<Item>();
             for (uint index = 0; index < completed.Returned && items.Count < limit; index++)
             {
@@ -180,12 +178,50 @@ internal static class SteamWorker
                 if (bytes == 0 && details.FileSize > 0) bytes = details.FileSize;
                 items.Add(new Item {
                     Id = details.Id.ToString(CultureInfo.InvariantCulture), Title = Utf8(details.Title),
-                    Tags = Utf8(details.Tags).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToArray(),
+                    Tags = ReadTags(details),
                     PreviewUrl = previewUrl, FileSize = bytes, Score = details.Score,
                     CreatedUtc = details.Created, UpdatedUtc = details.Updated
                 });
             }
             return new { ok = true, error = (string)null, items = items, appId = AppId };
+        }
+        finally { Native.SteamAPI_ISteamUGC_ReleaseQueryUGCRequest(ugc, query); }
+    }
+
+    private static string[] ReadTags(UgcDetails details)
+    {
+        return Utf8(details.Tags).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(tag => tag.Trim()).ToArray();
+    }
+
+    private static QueryCompleted SendQuery(ulong query)
+    {
+        ulong call = Native.SteamAPI_ISteamUGC_SendQueryUGCRequest(ugc, query);
+        if (call == 0) throw new InvalidOperationException("SendQueryUGCRequest failed.");
+        return WaitQuery(call, query, TimeSpan.FromSeconds(120));
+    }
+
+    private static void VerifyDownloadMetadata(ulong id)
+    {
+        ulong query = Native.SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest(ugc, new[] { id }, 1);
+        if (query == UInt64.MaxValue || query == 0) throw new InvalidOperationException("无法查询这张壁纸的工坊资料，已停止下载。");
+        try
+        {
+            if (!Native.SteamAPI_ISteamUGC_SetAllowCachedResponse(ugc, query, 0))
+                throw new InvalidOperationException("无法请求最新工坊资料，已停止下载。");
+            QueryCompleted completed = SendQuery(query);
+            UgcDetails details;
+            if (completed.Cached != 0 || completed.Returned != 1 ||
+                !Native.SteamAPI_ISteamUGC_GetQueryUGCResult(ugc, query, 0, out details) ||
+                details.Id != id || details.Result != 1 || details.CreatorApp != AppId || details.ConsumerApp != AppId ||
+                details.Visibility != 0 || details.Banned != 0 || details.TagsTruncated != 0)
+                throw new InvalidOperationException("无法确认这张壁纸是有效的公开工坊项目，已停止下载。");
+
+            var tags = new HashSet<string>(ReadTags(details), StringComparer.OrdinalIgnoreCase);
+            bool scene = tags.Contains("Scene"), video = tags.Contains("Video");
+            if (scene == video || !tags.Contains("Everyone") ||
+                tags.Overlaps(new[] { "Application", "Web", "Preset", "Mature", "Questionable" }))
+                throw new InvalidOperationException("这张壁纸的最新工坊分类未通过检查，已停止下载。");
         }
         finally { Native.SteamAPI_ISteamUGC_ReleaseQueryUGCRequest(ugc, query); }
     }
@@ -235,6 +271,7 @@ internal static class SteamWorker
         bool started = false;
         try
         {
+            VerifyDownloadMetadata(id);
             bool currentInstalled = (initialState & 4) != 0 && (initialState & (8 | 16 | 32)) == 0;
             if (!currentInstalled)
             {
@@ -378,6 +415,7 @@ internal static class SteamWorker
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] [return: MarshalAs(UnmanagedType.I1)] internal static extern bool SteamAPI_ManualDispatch_GetAPICallResult(int pipe, ulong call, IntPtr result, int size, int expected, [MarshalAs(UnmanagedType.I1)] out bool failed);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong SteamAPI_ISteamUGC_CreateQueryAllUGCRequestPage(IntPtr self, int sort, int match, uint creator, uint consumer, uint page);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest(IntPtr self, [In] ulong[] ids, uint count);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] [return: MarshalAs(UnmanagedType.I1)] internal static extern bool SteamAPI_ISteamUGC_SetAllowCachedResponse(IntPtr self, ulong query, uint maxAgeSeconds);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] [return: MarshalAs(UnmanagedType.I1)] internal static extern bool SteamAPI_ISteamUGC_SetRankedByTrendDays(IntPtr self, ulong query, uint days);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)] [return: MarshalAs(UnmanagedType.I1)] internal static extern bool SteamAPI_ISteamUGC_AddRequiredTag(IntPtr self, ulong query, string tag);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong SteamAPI_ISteamUGC_SendQueryUGCRequest(IntPtr self, ulong query);

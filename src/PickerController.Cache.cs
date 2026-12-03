@@ -26,7 +26,7 @@ namespace DailyWallpaperPicker
         {
             if(String.IsNullOrWhiteSpace(id)||!id.All(Char.IsDigit)||String.IsNullOrWhiteSpace(directory))throw new IOException("无效壁纸缓存位置。");
             string expected=Path.Combine(cache,id);
-            if(!SamePath(expected,directory)||!CacheStore.Under(expected,cache))throw new IOException("悬停预览只能读取工具自己的缓存。");
+            if(!SamePath(expected,directory)||!CacheStore.Under(expected,cache))throw new IOException("壁纸只能从本工具自己的缓存读取。");
             CacheStore.NoLinkedAncestors(expected);
             return Path.GetFullPath(expected);
         }
@@ -70,12 +70,32 @@ namespace DailyWallpaperPicker
                     if(CacheIsInUse(owned))throw new IOException("缓存正在预览，稍后重试下载。");
                     hoverVerified.Remove(owned);
                 }
-                return await Task.Run(()=>CacheStore.Import(source,cache,id,(long)config.MaxSizeMB*1024*1024)).ConfigureAwait(false);
+                return await Task.Run(()=>CacheStore.Import(source,cache,id,(long)config.MaxSizeMB*1024*1024,
+                    directory=>wallpaperSafety.ScanAsync(directory,cancellation).GetAwaiter().GetResult()),cancellation).ConfigureAwait(false);
             }
             finally
             {
                 cleanupGate.Release();
             }
+        }
+        async Task<string> VerifySafeCacheAsync(string directory)
+        {
+            await cleanupGate.WaitAsync(cancellation).ConfigureAwait(false);
+            try
+            {
+                return await Task.Run(()=>wallpaperSafety.VerifyCacheAsync(directory,cancellation),cancellation).ConfigureAwait(false);
+            }
+            finally
+            {
+                cleanupGate.Release();
+            }
+        }
+        Task<string> VerifyRestoreCacheAsync(string path)
+        {
+            if(!CacheStore.Under(path,cache))return Task.FromResult(path);
+            string relative=Path.GetFullPath(path).Substring(cache.Length+1);
+            string id=relative.Split(Path.DirectorySeparatorChar)[0];
+            return VerifySafeCacheAsync(OwnedCachePath(id,Path.Combine(cache,id)));
         }
         void DeferCleanup(Exception ex)
         {

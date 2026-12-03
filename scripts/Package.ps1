@@ -47,7 +47,15 @@ foreach($file in $afterBuild){
  $relative=[IO.Path]::GetRelativePath($source,$file.FullName)
  if(-not $frozenHashes.ContainsKey($relative) -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -cne $frozenHashes[$relative]){throw "Frozen source changed during build/test: $relative"}
 }
-foreach($name in @('DailyWallpaperPicker.exe','SteamWorker.exe','WallpaperReadback.exe')){Copy-Item -LiteralPath (Join-Path $bin $name) -Destination $portable}
+foreach($name in @('DailyWallpaperPicker.exe','SteamWorker.exe','WallpaperReadback.exe')){
+ $file=Join-Path $bin $name
+ # PE debug records can include a local PDB path even when the PDB is not packaged.
+ $binaryText=[Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($file))
+ if($binaryText -match $privatePattern -or $binaryText.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0){
+  throw "Private build path in $name"
+ }
+ Copy-Item -LiteralPath $file -Destination $portable
+}
 Copy-Item -LiteralPath (Join-Path $bin 'build-info.json') -Destination $portable
 foreach($name in @('README.md','LICENSE','LICENSE.STEAMWORKS-EXCEPTION','THIRD_PARTY_NOTICES.md','VERSION','Launch.cmd')){Copy-Item -LiteralPath (Join-Path $source $name) -Destination $portable}
 Copy-Item -LiteralPath (Join-Path $source 'docs') -Destination (Join-Path $portable 'docs') -Recurse

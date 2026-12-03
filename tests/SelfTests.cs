@@ -276,6 +276,7 @@ namespace DailyWallpaperPicker
             CoverHoverTests(results, fixtureRoot);
             PersistenceRegressionTests(results, fixtureRoot);
             CacheSafetyRegressionTests(results, fixtureRoot);
+            WallpaperSafetyRegressionTests(results, fixtureRoot);
             CoverRecoveryRegressionTests(results, fixtureRoot);
             SteamSessionRegressionTests(results, fixtureRoot);
             SteamPreparationRegressionTests(results, fixtureRoot);

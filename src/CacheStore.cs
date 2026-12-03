@@ -75,6 +75,10 @@ namespace DailyWallpaperPicker
         }
         public static string Import(string src,string root,string id,long maxBytes)
         {
+            return Import(src,root,id,maxBytes,null);
+        }
+        internal static string Import(string src,string root,string id,long maxBytes,Action<string> scan)
+        {
             if(String.IsNullOrWhiteSpace(id)||!id.All(Char.IsDigit))throw new IOException("无效壁纸编号");
             NoLinkedAncestors(root);
             Directory.CreateDirectory(root);
@@ -82,8 +86,14 @@ namespace DailyWallpaperPicker
             string dest=Path.Combine(root,id);
             // Existing files must be verified or quarantined by the controller
             // after a reliable desktop readback. Import never overwrites them.
-            if(Directory.Exists(dest))return Verify(dest);
+            if(Directory.Exists(dest))
+            {
+                string project=Verify(dest);
+                if(scan!=null)scan(dest);
+                return project;
+            }
             string stage=Path.Combine(root,id+"-"+Guid.NewGuid().ToString("N")+".staging");
+            NoLinkedAncestors(src);
             var srcFiles=Files(src);
             if(srcFiles.Count==0||srcFiles.Sum(f=>new FileInfo(f).Length)>maxBytes)throw new IOException("壁纸为空或超过 300 MB。");
             try
@@ -104,7 +114,9 @@ namespace DailyWallpaperPicker
                 var dstDirs=Directory.GetDirectories(stage,"*",SearchOption.AllDirectories).Select(p=>p.Substring(stage.Length+1)).OrderBy(p=>p,StringComparer.OrdinalIgnoreCase).ToArray();
                 if(!srcDirs.SequenceEqual(dstDirs,StringComparer.OrdinalIgnoreCase))throw new IOException("壁纸目录集合不一致。");
                 CheckProject(stage);
+                if(scan!=null)scan(stage);
                 Json.Write(Path.Combine(stage,".verified.json"),manifest);
+                if(scan!=null)Verify(stage);
                 NoLinkedAncestors(root);
                 if(Directory.Exists(dest)||File.Exists(dest))throw new IOException("缓存位置已存在，暂缓替换，请重试。");
                 Directory.Move(stage,dest);
@@ -122,9 +134,11 @@ namespace DailyWallpaperPicker
             var d=Json.Read<Dictionary<string,object>>(p);
             if(d==null)throw new IOException("壁纸项目记录为空。");
             string type=d.ContainsKey("type")?Convert.ToString(d["type"]).ToLowerInvariant():"";
-            if(type!="scene"&&type!="video")throw new IOException("该壁纸不是 Scene 或 Video，已跳过。");
+            if(type!="scene"&&type!="video")throw new WallpaperSafetyException("该壁纸不是 Scene 或 Video，已拦截。");
             if(!d.ContainsKey("file")||!(d["file"] is string)||String.IsNullOrWhiteSpace((string)d["file"]))throw new IOException("壁纸缺少有效主文件。");
-            string file=Path.GetFullPath(Path.Combine(root,Convert.ToString(d["file"])));
+            string relative=(string)d["file"];
+            if(Path.IsPathRooted(relative)||relative.IndexOf(':')>=0)throw new IOException("壁纸主文件必须是缓存内的相对路径。");
+            string file=Path.GetFullPath(Path.Combine(root,relative));
             if(!Under(file,root))throw new IOException("壁纸主文件路径越界。");
             bool packed=type=="scene"&&File.Exists(Path.Combine(root,"scene.pkg"))&&new FileInfo(Path.Combine(root,"scene.pkg")).Length>0;
             if(!File.Exists(file)&&!packed)throw new IOException("壁纸主文件缺失。");

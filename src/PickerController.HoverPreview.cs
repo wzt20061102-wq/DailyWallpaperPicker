@@ -51,7 +51,7 @@ namespace DailyWallpaperPicker
                 }
                 string directory=OwnedCachePath(candidate.Id,candidate.CachePath);
                 if(!SamePath(candidate.ProjectPath,Path.Combine(directory,"project.json")))throw new IOException("壁纸项目文件与缓存不一致。");
-                var lease=await Task.Run(()=>
+                var lease=await Task.Run(async()=>
                 {
                     var verifyTimer=Stopwatch.StartNew();
                     string before=HoverPreviewVerifier.Fingerprint(directory);
@@ -60,7 +60,7 @@ namespace DailyWallpaperPicker
                     if(!cacheHit)
                     {
                         hoverVerified.Remove(directory);
-                        string project=CacheStore.Verify(directory);
+                        string project=await wallpaperSafety.VerifyCacheAsync(directory,cancellation).ConfigureAwait(false);
                         var document=Json.Read<Dictionary<string,object>>(project);
                         object typeValue,fileValue;
                         if(!document.TryGetValue("type",out typeValue)||!(typeValue is string))throw new IOException("壁纸类型无效。");

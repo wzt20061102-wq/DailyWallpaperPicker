@@ -70,10 +70,13 @@ namespace DailyWallpaperPicker
                 return clock();
             }
         }
-        public PickerController(string dataDirectory):this(dataDirectory,()=>DateTime.UtcNow)
+        readonly WallpaperSafety wallpaperSafety;
+
+        public PickerController(string dataDirectory):this(dataDirectory,CancellationToken.None)
         {
         }
-        public PickerController(string dataDirectory,CancellationToken cancellation):this(dataDirectory,()=>DateTime.UtcNow,null,cancellation,null)
+        public PickerController(string dataDirectory,CancellationToken cancellation)
+            :this(dataDirectory,()=>DateTime.UtcNow,null,cancellation,null,null,DefenderWallpaperScanner.ScanAsync)
         {
         }
         internal PickerController(string dataDirectory,Func<DateTime> utcClock):this(dataDirectory,utcClock,null)
@@ -86,9 +89,11 @@ namespace DailyWallpaperPicker
             :this(dataDirectory,utcClock,workerCall,cancellation,wallpaperBridge,null)
         {
         }
-        internal PickerController(string dataDirectory,Func<DateTime> utcClock,Func<string,object,Action<WorkerProgress>,Task<WorkerReply>> workerCall,CancellationToken cancellation,WallpaperBridge wallpaperBridge,Func<string,Task<SteamReadiness>> readinessCheck)
+        internal PickerController(string dataDirectory,Func<DateTime> utcClock,Func<string,object,Action<WorkerProgress>,Task<WorkerReply>> workerCall,CancellationToken cancellation,WallpaperBridge wallpaperBridge,Func<string,Task<SteamReadiness>> readinessCheck,Func<string,CancellationToken,Task> scan=null)
         {
             this.cancellation=cancellation;
+            // Public constructors supply Defender. Offline fixtures can inject a scanner.
+            wallpaperSafety=new WallpaperSafety(scan??((directory,token)=>Task.FromResult(0)));
             if(utcClock==null)throw new ArgumentNullException("utcClock");
             clock=utcClock;
             data=Path.GetFullPath(dataDirectory);
@@ -115,7 +120,7 @@ namespace DailyWallpaperPicker
             if(readinessCheck!=null)checkSteamReadiness=readinessCheck;
             else if(workerCall!=null)checkSteamReadiness=batch=>Task.FromResult(new SteamReadiness { Online=true });
             else checkSteamReadiness=new SteamSession(config,steam,clock,cancellation,LogSafely).EnsureOnlineAsync;
-            wallpaper=wallpaperBridge??new WallpaperBridge(config.WallpaperExe,Log,cancellation);
+            wallpaper=wallpaperBridge??new WallpaperBridge(config.WallpaperExe,Log,cancellation,VerifyRestoreCacheAsync);
         }
         void Save()
         {

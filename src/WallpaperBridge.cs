@@ -55,6 +55,7 @@ namespace DailyWallpaperPicker
             public ConfigSnapshot Config;
         }
         const string PreviewTitle="DailyWallpaperPreview";
+        readonly Func<string,Task<string>> verifyRestoreCache;
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string c,string t);
         [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
         [DllImport("user32.dll")]static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
@@ -64,10 +65,15 @@ namespace DailyWallpaperPicker
         {
         }
         public WallpaperBridge(string e,Action<string> l,CancellationToken token)
+            :this(e,l,token,null)
+        {
+        }
+        internal WallpaperBridge(string e,Action<string> l,CancellationToken token,Func<string,Task<string>> verifyRestoreCache)
         {
             exe=e;
             log=l;
             lifetime=token;
+            this.verifyRestoreCache=verifyRestoreCache;
         }
         static Dictionary<string,object> Child(Dictionary<string,object> parent,string key)
         {
@@ -337,7 +343,7 @@ namespace DailyWallpaperPicker
                 failure=ex;
             }
             string restore=old.Path;
-            if(!File.Exists(restore))
+            if(canRestore&&!String.IsNullOrEmpty(restore)&&!File.Exists(restore))
             {
                 string manifest=Path.Combine(Path.GetDirectoryName(restore),"project.json");
                 restore=File.Exists(manifest)&&SameProject(old.Path,manifest)?manifest:null;
@@ -345,11 +351,14 @@ namespace DailyWallpaperPicker
             if(canRestore&&!String.IsNullOrEmpty(restore))
             {
                 bool restored=false;
+                bool restoreRequested=false;
                 try
                 {
+                    if(verifyRestoreCache!=null)restore=await verifyRestoreCache(restore).ConfigureAwait(false);
                     var before=ReadConfig();
                     DateTime restoreStart=DateTime.UtcNow;
                     var result=await Processes.Run(exe,"-control openWallpaper -file "+Processes.Quote(restore)+" -monitor 0",Path.GetDirectoryName(exe),30,lifetime).ConfigureAwait(false);
+                    restoreRequested=true;
                     if(result.ExitCode==0)for(int n=0;n<10;n++)
                     {
                         await Task.Delay(500,lifetime).ConfigureAwait(false);
@@ -363,11 +372,13 @@ namespace DailyWallpaperPicker
                         }
                     }
                 }
+                catch(OperationCanceledException) { throw; }
                 catch(Exception ex)
                 {
                     log("RESTORE not verified: "+ex.Message);
                 }
                 if(restored)throw new IOException("切换未通过核验；已恢复原壁纸并重新核验。",failure);
+                if(!restoreRequested)throw new IOException("切换未通过核验；原壁纸未能安全恢复，请检查桌面。",failure);
                 throw new IOException("切换未通过核验；已请求恢复原壁纸，但无法确认恢复结果，请检查桌面。",failure);
             }
             throw new IOException("切换未通过核验；原壁纸只有未验证的保存记录，无法安全自动恢复，请检查桌面。",failure);

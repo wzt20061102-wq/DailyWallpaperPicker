@@ -6,6 +6,12 @@
 
 当前为单屏预览版，依赖你已安装并可正常使用的 Steam 与 Wallpaper Engine。尚未完成不同电脑、真实重启和长期运行的完整验收，详情见[已知限制](docs/KNOWN_LIMITATIONS.md)和[验证记录](docs/VALIDATION.md)。
 
+## 壁纸安全检查
+
+请求 Steam 下载完整壁纸前，程序按工坊编号重新查询公开资料，仅接受 Wallpaper Engine 的 Scene 或 Video 类型。Steam 下载完成后，程序在自己的临时目录复核项目和文件类型，拦截程序、外部脚本、快捷方式及额外压缩包，再交给 Windows 自带的 Microsoft Defender Antivirus 查毒。扫描通过才会发布到程序缓存。以前已缓存的完整壁纸也会在当前进程首次预览或应用前复查，缓存文件变化后重新检查。
+
+本工具把本地文件路径交给 Defender 扫描。检测到威胁、无法确认扫描结果或扫描超时都会拦截该壁纸，并保留当前桌面。可以用卡片的「不喜欢」换一张。防病毒扫描有漏报的可能，请同时保持 Steam 和 Wallpaper Engine 更新。其他程序直接从 Steam 浏览、预览、使用壁纸时，由各自程序处理安全检查。
+
 ## 怎么用
 
 1. 从 [Releases](https://github.com/wzt20061102-wq/DailyWallpaperPicker/releases) 下载 Windows x64 ZIP，完整解压到一个固定目录。

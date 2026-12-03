@@ -41,6 +41,7 @@ namespace DailyWallpaperPicker
                     {
                         project=await Task.Run(()=>CacheStore.Verify(cached)).ConfigureAwait(false);
                     }
+                    catch(WallpaperSafetyException) { throw; }
                     catch(IOException)
                     {
                         corrupt=true;
@@ -79,10 +80,11 @@ namespace DailyWallpaperPicker
                         Update(batch,c.Id,x=>
                         {
                             x.Stage=DownloadStage.Verifying;
-                            x.Status="正在校验文件";
+                            x.Status="正在检查壁纸安全";
                         });
                         project=await ImportCacheAsync(reply.installPath,c.Id).ConfigureAwait(false);
                     }
+                    else project=await VerifySafeCacheAsync(cached).ConfigureAwait(false);
                     if(!IsPreparationCurrent(batch,currentBatch))return;
                     Update(batch,c.Id,x=>
                     {
@@ -117,7 +119,7 @@ namespace DailyWallpaperPicker
                     {
                         x.Ready=false;
                         x.Stage=DownloadStage.Failed;
-                        x.Status="暂未下载完成";
+                        x.Status=ex is WallpaperSafetyException?"壁纸未通过安全检查":"暂未下载完成";
                         x.Error=Friendly(ex);
                     });
                     LogSafely("CANDIDATE ERROR "+c.Id+" "+ex.Message);
@@ -131,7 +133,7 @@ namespace DailyWallpaperPicker
                 if(state.BatchId==batch)
                 {
                     state.MessageSeverity=state.Candidates.All(x=>x.Ready)?MessageSeverity.Routine:MessageSeverity.Error;
-                    state.Message=state.Candidates.All(x=>x.Ready)?"三张都已准备好。选一张喜欢的，或保持现在。":"部分壁纸仍待下载，稍后会重试。";
+                    state.Message=state.Candidates.All(x=>x.Ready)?"三张都已准备好。选一张喜欢的，或保持现在。":"部分壁纸未完成下载或安全检查。";
                 }
                 Save();
             }

@@ -7,7 +7,8 @@
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <TargetFrameworkProfile />
     <Optimize>true</Optimize>
-    <DebugType>pdbonly</DebugType>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugType Condition="'$(DebugType)' == ''">pdbonly</DebugType>
     <WarningLevel>4</WarningLevel>
     <OutputPath Condition="'$(OutputPath)' == ''">$(MSBuildThisFileDirectory)..\artifacts\bin\</OutputPath>
     <ArtifactsRoot Condition="'$(ArtifactsRoot)' == ''">$(MSBuildThisFileDirectory)..\artifacts</ArtifactsRoot>
