@@ -21,6 +21,8 @@ namespace DailyWallpaperPicker
         async Task DownloadCandidatesAsync(List<Candidate> items,string batch,bool currentBatch)
         {
             SteamPreparationWaitingException connectionWait=null;
+            bool reconnect=false;
+            bool safetyFailed=false;
             foreach(var c in items)
             {
                 if(!IsPreparationCurrent(batch,currentBatch))return;
@@ -115,12 +117,17 @@ namespace DailyWallpaperPicker
                 catch(PreparationSupersededException) { throw; }
                 catch(Exception ex)
                 {
+                    var steamError=ex as SteamWorkerException;
+                    int? result=steamError==null?null:steamError.EResult;
+                    reconnect|=result==3||result==21;
+                    bool blocked=ex is WallpaperSafetyException;
+                    safetyFailed|=blocked;
                     Update(batch,c.Id,x=>
                     {
                         x.Ready=false;
                         x.Stage=DownloadStage.Failed;
-                        x.Status=ex is WallpaperSafetyException?"壁纸未通过安全检查":"暂未下载完成";
-                        x.Error=Friendly(ex);
+                        x.Status=blocked?"壁纸未通过安全检查":"暂未下载完成";
+                        x.Error=result.HasValue?SteamDownloadMessage(result.Value):Friendly(ex);
                     });
                     LogSafely("CANDIDATE ERROR "+c.Id+" "+ex.Message);
                 }
@@ -133,7 +140,8 @@ namespace DailyWallpaperPicker
                 if(state.BatchId==batch)
                 {
                     state.MessageSeverity=state.Candidates.All(x=>x.Ready)?MessageSeverity.Routine:MessageSeverity.Error;
-                    state.Message=state.Candidates.All(x=>x.Ready)?"三张都已准备好。选一张喜欢的，或保持现在。":"部分壁纸未完成下载或安全检查。";
+                    state.Message=state.Candidates.All(x=>x.Ready)?"三张都已准备好。选一张喜欢的，或保持现在。":
+                        safetyFailed?"部分壁纸未通过安全检查。":"部分壁纸仍在等待下载，可先选已就绪的壁纸。";
                 }
                 Save();
             }
@@ -148,8 +156,25 @@ namespace DailyWallpaperPicker
                     DeferCleanup(ex);
                 }
             }
-            else nextTry=UtcNow.AddMinutes(5);
+            else
+            {
+                DateTime retry=UtcNow.AddSeconds(reconnect?45:300);
+                if(nextTry==DateTime.MinValue||retry<nextTry)nextTry=retry;
+            }
             Notify();
+        }
+        static string SteamDownloadMessage(int result)
+        {
+            switch(result)
+            {
+                case 2: return "Steam 暂未下载成功，稍后自动重试。";
+                case 3: return "Steam 连接中断，稍后自动重试。";
+                case 10: return "Steam 正忙，稍后自动重试。";
+                case 16: return "Steam 下载超时，稍后自动重试。";
+                case 20: return "Steam 下载服务暂时不可用，稍后自动重试。";
+                case 21: return "Steam 尚未登录，稍后自动重试。";
+                default: return "Steam 未能完成下载（代码 "+result+"）。";
+            }
         }
         internal static void ValidateDownloadReply(WorkerReply reply,string expectedId)
         {

@@ -146,6 +146,36 @@ namespace DailyWallpaperPicker
                     return new { historyQueryBlockedOffline = true, importStillPending = true };
                 }
             });
+            foreach (int result in new[] { 3, 2 })
+            {
+                Check(results, "steam_download_result_" + result + "_keeps_other_items_and_retries", delegate
+                {
+                    using (var fixture = new SteamPreparationFixture(fixtureRoot, "download-result-" + result,
+                        SteamPreparationTime(15, 5, 0), (state, project) => state.Candidates = SteamPreparationCards(null, false)))
+                    {
+                        fixture.Online = true;
+                        fixture.DownloadResult = id => id == "981001" ? (int?)result : null;
+                        DateTime start = fixture.Now;
+                        fixture.Tick();
+                        var cards = fixture.Controller.State.Candidates;
+                        string expectedMessage = result == 3 ? "Steam 连接中断" : "Steam 暂未下载成功";
+                        Require(cards.Skip(1).All(c => c.Ready) && !cards[0].Ready, "One download error blocked the remaining candidates.");
+                        Require(cards[0].Error.StartsWith(expectedMessage, StringComparison.Ordinal), "Native failure was shown as raw diagnostics.");
+                        Require(fixture.Controller.State.Message.Contains("下载"), "A Steam download failure was not identified in the window status.");
+                        int retrySeconds = result == 3 ? 45 : 300;
+                        fixture.DownloadResult = null;
+                        fixture.Now = start.AddSeconds(retrySeconds - 1);
+                        fixture.Tick();
+                        Require(fixture.DownloadCalls == 3, "Retry was started before the download backoff elapsed.");
+                        fixture.Now = start.AddSeconds(retrySeconds);
+                        fixture.Tick();
+                        Require(fixture.DownloadCalls == 4 && fixture.QueryCalls == 0, "Retry replaced ready candidates or failed to resume the failed one.");
+                        fixture.AssertReady();
+                        fixture.AssertIsolated();
+                        return new { nativeResult = result, retrySeconds = retrySeconds, totalDownloads = fixture.DownloadCalls };
+                    }
+                });
+            }
             SteamPreparationPendingCase(results, fixtureRoot, "s07", "pause", false);
             SteamPreparationPendingCase(results, fixtureRoot, "s08", "pause", true);
             SteamPreparationPendingCase(results, fixtureRoot, "s09", "prepare_boundary", false);
@@ -238,6 +268,7 @@ namespace DailyWallpaperPicker
             internal readonly PickerController Controller;
             internal Func<string, Task<SteamReadiness>> ReadinessBehavior;
             internal Func<string, object, Action<WorkerProgress>, Task<WorkerReply>> WorkerBehavior;
+            internal Func<string, int?> DownloadResult;
             readonly SteamPreparationBridge bridge = new SteamPreparationBridge();
             readonly string source, sourceHash;
             readonly int processStarts;
@@ -282,7 +313,10 @@ namespace DailyWallpaperPicker
                     string pool = Convert.ToString(values["pool"]);
                     return Task.FromResult(new WorkerReply { ok = true, items = SteamPreparationCards(null, false).Where(c => c.Pool == pool).ToList() });
                 }
-                return Task.FromResult(new WorkerReply { ok = true, id = Convert.ToString(values["id"]), installPath = source, appId = 431960, subscribedBefore = false, subscribedAfter = false });
+                string id = Convert.ToString(values["id"]);
+                int? result = DownloadResult == null ? null : DownloadResult(id);
+                if (result.HasValue) throw new SteamWorkerException("Steam native fixture error", result);
+                return Task.FromResult(new WorkerReply { ok = true, id = id, installPath = source, appId = 431960, subscribedBefore = false, subscribedAfter = false });
             }
 
             internal void Tick() { Controller.TickAsync().GetAwaiter().GetResult(); }

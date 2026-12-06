@@ -18,6 +18,7 @@ namespace DailyWallpaperPicker
         public string id { get; set; }
         public string installPath { get; set; }
         public int? appId { get; set; }
+        public int? eResult { get; set; }
         public bool? loggedOn { get; set; }
         public bool? subscribedBefore { get; set; }
         public bool? subscribedAfter { get; set; }
@@ -28,6 +29,16 @@ namespace DailyWallpaperPicker
         public long downloaded { get; set; }
         public long total { get; set; }
         public string status { get; set; }
+    }
+
+    internal sealed class SteamWorkerException : IOException
+    {
+        internal int? EResult { get; private set; }
+
+        internal SteamWorkerException(string message, int? eResult) : base(message)
+        {
+            EResult = eResult;
+        }
     }
 
     public class SteamClient
@@ -75,7 +86,12 @@ namespace DailyWallpaperPicker
                         await Task.WhenAny(task, Task.Delay(1000)).ConfigureAwait(false);
                         if (progress != null && File.Exists(progressFile))
                         {
-                            try { progress(Json.Read<WorkerProgress>(progressFile)); }
+                            try
+                            {
+                                using (var file = new FileStream(progressFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                                using (var reader = new StreamReader(file))
+                                    progress(Json.Decode<WorkerProgress>(reader.ReadToEnd()));
+                            }
                             catch (IOException) { }
                             catch (ArgumentException) { }
                         }
@@ -84,7 +100,10 @@ namespace DailyWallpaperPicker
                     if (!File.Exists(response)) throw new IOException("Steam 接口没有返回结果：" + result.Error);
                     reply = Json.Read<WorkerReply>(response);
                     if (reply == null || !reply.ok || result.ExitCode != 0)
-                        throw new IOException("Steam：" + (reply == null ? result.Error : reply.error ?? result.Error));
+                    {
+                        int? eResult = reply != null && !reply.ok && reply.appId == 431960 ? reply.eResult : null;
+                        throw new SteamWorkerException("Steam：" + (reply == null ? result.Error : reply.error ?? result.Error), eResult);
+                    }
                 }
                 catch (Exception ex) { failure = ex; }
                 if (failure != null)

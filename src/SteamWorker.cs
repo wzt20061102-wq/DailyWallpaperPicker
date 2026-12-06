@@ -19,6 +19,8 @@ internal static class SteamWorker
 {
     private const uint AppId = 431960;
     private const int QueryCallback = 3401, DownloadCallback = 3406, ApiCompletedCallback = 703;
+    private const int ResultOk = 1;
+    private const uint ItemSubscribed = 1, ItemInstalled = 4, ItemNeedsUpdate = 8, ItemDownloading = 16, ItemDownloadPending = 32;
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16777216 };
     private static IntPtr ugc;
     private static int pipe;
@@ -45,6 +47,23 @@ internal static class SteamWorker
         public double Score { get; set; }
         public long CreatedUtc { get; set; }
         public long UpdatedUtc { get; set; }
+    }
+
+    private sealed class SteamResultException : Exception
+    {
+        public readonly int Code;
+
+        public SteamResultException(string operation, int code)
+            : base(operation + "（EResult " + code.ToString(CultureInfo.InvariantCulture) + "）。")
+        {
+            Code = code;
+        }
+    }
+
+    private static int? NativeErrorResult(Exception error)
+    {
+        var result = error as SteamResultException;
+        return result == null ? (int?)null : result.Code;
     }
 
     private static int Main(string[] args)
@@ -74,12 +93,13 @@ internal static class SteamWorker
                 try
                 {
                     string error = ex.GetType().Name + ": " + ex.Message;
+                    int? eResult = NativeErrorResult(ex);
                     if (args.Length > 0 && args[0] == "status")
-                        AtomicJson(responsePath, new { ok = false, error = error, loggedOn = (bool?)null, appId = AppId });
+                        AtomicJson(responsePath, new { ok = false, error = error, eResult = eResult, loggedOn = (bool?)null, appId = AppId });
                     else if (args.Length > 0 && args[0] == "download")
-                        AtomicJson(responsePath, new { ok = false, error = error, id = request == null ? null : request.id,
+                        AtomicJson(responsePath, new { ok = false, error = error, eResult = eResult, id = request == null ? null : request.id,
                             installPath = (string)null, bytes = 0L, subscribedBefore = (bool?)null, subscribedAfter = (bool?)null, appId = AppId });
-                    else AtomicJson(responsePath, new { ok = false, error = error, items = new Item[0], appId = AppId });
+                    else AtomicJson(responsePath, new { ok = false, error = error, eResult = eResult, items = new Item[0], appId = AppId });
                 }
                 catch (Exception writeEx) { Console.Error.WriteLine("Response write failed: " + writeEx.Message); }
             }
@@ -171,7 +191,7 @@ internal static class SteamWorker
                 UgcDetails details;
                 if (!Native.SteamAPI_ISteamUGC_GetQueryUGCResult(ugc, query, index, out details))
                     throw new InvalidOperationException("GetQueryUGCResult failed for index " + index);
-                if (details.Result != 1 || details.ConsumerApp != AppId || details.Banned != 0) continue;
+                if (details.Result != ResultOk || details.ConsumerApp != AppId || details.Banned != 0) continue;
                 byte[] preview = new byte[4096];
                 string previewUrl = Native.SteamAPI_ISteamUGC_GetQueryUGCPreviewURL(ugc, query, index, preview, (uint)preview.Length) ? Utf8(preview) : "";
                 long bytes = details.TotalFilesSize > Int64.MaxValue ? Int64.MaxValue : (long)details.TotalFilesSize;
@@ -183,7 +203,7 @@ internal static class SteamWorker
                     CreatedUtc = details.Created, UpdatedUtc = details.Updated
                 });
             }
-            return new { ok = true, error = (string)null, items = items, appId = AppId };
+            return new { ok = true, error = (string)null, eResult = completed.Result, items = items, appId = AppId };
         }
         finally { Native.SteamAPI_ISteamUGC_ReleaseQueryUGCRequest(ugc, query); }
     }
@@ -213,7 +233,11 @@ internal static class SteamWorker
             UgcDetails details;
             if (completed.Cached != 0 || completed.Returned != 1 ||
                 !Native.SteamAPI_ISteamUGC_GetQueryUGCResult(ugc, query, 0, out details) ||
-                details.Id != id || details.Result != 1 || details.CreatorApp != AppId || details.ConsumerApp != AppId ||
+                details.Id != id)
+                throw new InvalidOperationException("无法确认这张壁纸是有效的公开工坊项目，已停止下载。");
+            if (details.Result != ResultOk)
+                throw new SteamResultException("Steam 无法获取这张壁纸的最新工坊资料，已停止下载", details.Result);
+            if (details.CreatorApp != AppId || details.ConsumerApp != AppId ||
                 details.Visibility != 0 || details.Banned != 0 || details.TagsTruncated != 0)
                 throw new InvalidOperationException("无法确认这张壁纸是有效的公开工坊项目，已停止下载。");
 
@@ -249,8 +273,9 @@ internal static class SteamWorker
                         if (!Native.SteamAPI_ManualDispatch_GetAPICallResult(pipe, call, buffer, (int)completed.Size, QueryCallback, out failed) || failed)
                             throw new InvalidOperationException("Steam query callback failed.");
                         QueryCompleted result = (QueryCompleted)Marshal.PtrToStructure(buffer, typeof(QueryCompleted));
-                        if (result.Handle != query || result.Result != 1 || result.Returned > 50)
-                            throw new InvalidOperationException("Steam query failed or mismatched: result=" + result.Result + ", count=" + result.Returned);
+                        if (result.Handle != query) throw new InvalidOperationException("Steam query handle did not match.");
+                        if (result.Result != ResultOk) throw new SteamResultException("Steam 工坊资料查询失败", result.Result);
+                        if (result.Returned > 50) throw new InvalidOperationException("Steam query returned too many items: " + result.Returned);
                         return result;
                     }
                     finally { Marshal.FreeHGlobal(buffer); }
@@ -266,22 +291,21 @@ internal static class SteamWorker
     {
         ulong id = ParseId(request.id);
         string progressPath = String.IsNullOrWhiteSpace(request.progressFile) ? null : Path.GetFullPath(request.progressFile);
-        uint initialState = Native.SteamAPI_ISteamUGC_GetItemState(ugc, id);
-        bool subscribedBefore = (initialState & 1) != 0;
+        bool subscribedBefore = (Native.SteamAPI_ISteamUGC_GetItemState(ugc, id) & ItemSubscribed) != 0;
         bool started = false;
+        int? eResult = null;
         try
         {
             VerifyDownloadMetadata(id);
-            bool currentInstalled = (initialState & 4) != 0 && (initialState & (8 | 16 | 32)) == 0;
-            if (!currentInstalled)
+            if (!IsCurrentInstallation(Native.SteamAPI_ISteamUGC_GetItemState(ugc, id)))
             {
                 // false means ordinary priority; never pause the user's other Steam downloads.
                 started = Native.SteamAPI_ISteamUGC_DownloadItem(ugc, id, false);
                 if (!started) throw new InvalidOperationException("DownloadItem was rejected by Steam.");
-                WaitDownload(id, progressPath, TimeSpan.FromMinutes(15));
+                eResult = WaitDownload(id, progressPath, TimeSpan.FromMinutes(15));
             }
             uint state = Native.SteamAPI_ISteamUGC_GetItemState(ugc, id);
-            if ((state & 4) == 0 || (state & (8 | 16 | 32)) != 0) throw new InvalidOperationException("Steam reported success but item is not fully installed/current: " + state);
+            if (!IsCurrentInstallation(state)) throw new InvalidOperationException("Steam reported success but item is not fully installed/current: " + state);
             byte[] folder = new byte[32768];
             ulong size; uint stamp;
             if (!Native.SteamAPI_ISteamUGC_GetItemInstallInfo(ugc, id, out size, folder, (uint)folder.Length, out stamp))
@@ -290,22 +314,29 @@ internal static class SteamWorker
             if (!Directory.Exists(installPath) || !File.Exists(Path.Combine(installPath, "project.json")))
                 throw new InvalidOperationException("Installed item has no project.json.");
             if (size == 0) throw new InvalidOperationException("Steam returned an empty installed item.");
-            bool subscribedAfter = (Native.SteamAPI_ISteamUGC_GetItemState(ugc, id) & 1) != 0;
+            uint finalState = Native.SteamAPI_ISteamUGC_GetItemState(ugc, id);
+            if (!IsCurrentInstallation(finalState)) throw new InvalidOperationException("工坊项目在读取安装位置期间发生变化，暂不使用。");
+            bool subscribedAfter = (finalState & ItemSubscribed) != 0;
             if (subscribedBefore != subscribedAfter) throw new InvalidOperationException("Subscription state changed unexpectedly; no cleanup is attempted.");
             Progress(progressPath, id, size, size, "complete");
-            return new { ok = true, error = (string)null, id = request.id, installPath = installPath, bytes = size,
+            return new { ok = true, error = (string)null, eResult = eResult, id = request.id, installPath = installPath, bytes = size,
                 subscribedBefore = subscribedBefore, subscribedAfter = subscribedAfter, downloadedNow = started, appId = AppId };
         }
         catch (Exception ex)
         {
-            bool subscribedAfter = (Native.SteamAPI_ISteamUGC_GetItemState(ugc, id) & 1) != 0;
+            bool subscribedAfter = (Native.SteamAPI_ISteamUGC_GetItemState(ugc, id) & ItemSubscribed) != 0;
             Progress(progressPath, id, 0, 0, "failed");
-            return new { ok = false, error = ex.GetType().Name + ": " + ex.Message, id = request.id,
+            return new { ok = false, error = ex.GetType().Name + ": " + ex.Message, eResult = NativeErrorResult(ex), id = request.id,
                 installPath = (string)null, bytes = 0L, subscribedBefore = subscribedBefore, subscribedAfter = subscribedAfter, appId = AppId };
         }
     }
 
-    private static void WaitDownload(ulong id, string progressPath, TimeSpan timeout)
+    private static bool IsCurrentInstallation(uint state)
+    {
+        return (state & ItemInstalled) != 0 && (state & (ItemNeedsUpdate | ItemDownloading | ItemDownloadPending)) == 0;
+    }
+
+    private static int WaitDownload(ulong id, string progressPath, TimeSpan timeout)
     {
         Stopwatch timer = Stopwatch.StartNew();
         long lastProgress = -1000;
@@ -321,8 +352,8 @@ internal static class SteamWorker
                     if (message.Size != Marshal.SizeOf(typeof(DownloadResult))) throw new InvalidOperationException("Unexpected download callback ABI.");
                     DownloadResult result = (DownloadResult)Marshal.PtrToStructure(message.Data, typeof(DownloadResult));
                     if (result.App != AppId || result.Id != id) continue;
-                    if (result.Result != 1) throw new InvalidOperationException("Steam download failed with EResult=" + result.Result);
-                    return;
+                    if (result.Result != ResultOk) throw new SteamResultException("Steam 工坊下载失败", result.Result);
+                    return result.Result;
                 }
                 finally { Native.SteamAPI_ManualDispatch_FreeLastCallback(pipe); }
             }
@@ -353,7 +384,11 @@ internal static class SteamWorker
     }
     private static void Progress(string path, ulong id, ulong downloaded, ulong total, string status)
     {
-        if (path != null) AtomicJson(path, new { id = id.ToString(CultureInfo.InvariantCulture), downloaded = downloaded, total = total, status = status });
+        if (path == null) return;
+        // A progress reader may temporarily lock this file. The response is written separately.
+        try { AtomicJson(path, new { id = id.ToString(CultureInfo.InvariantCulture), downloaded = downloaded, total = total, status = status }); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
     private static void AtomicJson(string path, object value)
     {
