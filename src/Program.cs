@@ -64,7 +64,7 @@ namespace DailyWallpaperPicker
                             controller.RetryAsync().GetAwaiter().GetResult();
                             var result=controller.State;
                             Json.Write(Path.Combine(data,"prepare-result.json"),result);
-                            string target=Schedule.Prepare(DateTime.UtcNow);
+                            string target=controller.PreparationBatch();
                             var items=result.PreparedBatchId==target?result.PreparedCandidates:(result.BatchId==target?result.Candidates:null);
                             return items!=null&&items.Count==3&&items.All(x=>x.Ready&&File.Exists(x.ProjectPath))?0:2;
                         }

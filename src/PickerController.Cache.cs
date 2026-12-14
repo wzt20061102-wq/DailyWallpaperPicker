@@ -134,7 +134,8 @@ namespace DailyWallpaperPicker
             lock(sync)
             {
                 keep=new HashSet<string>(state.Choices.Take(config.RetainCount).Select(x=>x.Id));
-                foreach(var x in state.Candidates.Concat(state.PreparedCandidates))keep.Add(x.Id);
+                foreach(var x in state.Candidates.Concat(state.PreparedCandidates).Concat(state.Favorites).Concat(state.Reserves))keep.Add(x.Id);
+                if(reserveImport!=null)keep.Add(reserveImport);
                 if(activeCache!=null)keep.Add(Path.GetFileName(activeCache));
                 foreach(var lease in hoverLeases)keep.Add(lease.ItemId);
             }

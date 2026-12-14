@@ -18,7 +18,11 @@ namespace DailyWallpaperPicker
 {
     public partial class PickerController
     {
-        public async Task PreviewAsync(string itemId)
+        public Task PreviewAsync(string itemId)
+        {
+            return PreviewCoreAsync(itemId,false);
+        }
+        async Task PreviewCoreAsync(string itemId,bool library)
         {
             Candidate c;
             string batch;
@@ -27,8 +31,8 @@ namespace DailyWallpaperPicker
             {
                 cancellation.ThrowIfCancellationRequested();
                 if(acting||disliking)throw new InvalidOperationException("正在处理上一张壁纸，请稍等。");
-                if(state.BatchId!=Schedule.Due(UtcNow))throw new IOException("候选已更新，请重新选择。");
-                c=state.Candidates.FirstOrDefault(x=>x.Id==itemId&&x.Ready);
+                if(!library&&state.BatchId!=DueBatch())throw new IOException("候选已更新，请重新选择。");
+                c=library?LibraryCandidate(itemId):state.Candidates.FirstOrDefault(x=>x.Id==itemId&&x.Ready);
                 if(c==null)throw new IOException("这张壁纸尚未准备好，请稍后重试。");
                 batch=state.BatchId;
                 acting=true;
@@ -43,13 +47,13 @@ namespace DailyWallpaperPicker
                 lock(sync)
                 {
                     if(epoch!=previewEpoch)return;
-                    if(batch!=state.BatchId||batch!=Schedule.Due(UtcNow))throw new IOException("候选已更新，请重新选择。");
+                    if(!library&&(batch!=state.BatchId||batch!=DueBatch()))throw new IOException("候选已更新，请重新选择。");
                 }
                 await wallpaper.Preview(project).ConfigureAwait(false);
                 lock(sync)
                 {
-                    if(epoch!=previewEpoch||batch!=state.BatchId||batch!=Schedule.Due(UtcNow))wallpaper.HidePreview();
-                    else
+                    if(epoch!=previewEpoch||(!library&&(batch!=state.BatchId||batch!=DueBatch())))wallpaper.HidePreview();
+                    else if(!library)
                     {
                         state.MessageSeverity=MessageSeverity.Routine;
                         state.Message="独立预览已打开；桌面保持不变。";
@@ -62,7 +66,7 @@ namespace DailyWallpaperPicker
             {
                 lock(sync)
                 {
-                    if(batch==state.BatchId)
+                    if(!library&&batch==state.BatchId)
                     {
                         state.MessageSeverity=MessageSeverity.Error;
                         state.Message="预览未打开："+Friendly(ex);
@@ -89,7 +93,11 @@ namespace DailyWallpaperPicker
                 Notify();
             }
         }
-        public async Task ApplyAsync(string itemId)
+        public Task ApplyAsync(string itemId)
+        {
+            return ApplyCoreAsync(itemId,false);
+        }
+        async Task ApplyCoreAsync(string itemId,bool library)
         {
             Candidate c;
             string batch;
@@ -97,21 +105,24 @@ namespace DailyWallpaperPicker
             {
                 cancellation.ThrowIfCancellationRequested();
                 if(acting||disliking)throw new InvalidOperationException("正在处理上一张壁纸，请稍等。");
-                if(state.BatchId!=Schedule.Due(UtcNow))throw new IOException("候选已更新，请重新选择。");
-                c=state.Candidates.FirstOrDefault(x=>x.Id==itemId&&x.Ready);
+                if(!library&&state.BatchId!=DueBatch())throw new IOException("候选已更新，请重新选择。");
+                c=library?LibraryCandidate(itemId):state.Candidates.FirstOrDefault(x=>x.Id==itemId&&x.Ready);
                 if(c==null)throw new IOException("这张壁纸尚未准备好，请稍后重试。");
                 batch=state.BatchId;
                 acting=true;
                 activeCache=c.CachePath;
-                state.MessageSeverity=MessageSeverity.Info;
-                state.Message="正在切换，请稍等…";
+                if(!library)
+                {
+                    state.MessageSeverity=MessageSeverity.Info;
+                    state.Message="正在切换，请稍等…";
+                }
             }
             Notify();
             try
             {
                 string project=await VerifyCandidate(c,batch).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
-                lock(sync)if(state.BatchId!=batch||batch!=Schedule.Due(UtcNow))throw new IOException("候选已更新，请重新选择。");
+                lock(sync)if(!library&&(state.BatchId!=batch||batch!=DueBatch()))throw new IOException("候选已更新，请重新选择。");
                 wallpaper.HidePreview();
                 await wallpaper.Apply(project).ConfigureAwait(false);
             }
@@ -125,7 +136,7 @@ namespace DailyWallpaperPicker
             {
                 lock(sync)
                 {
-                    if(state.BatchId==batch)
+                    if(!library&&state.BatchId==batch)
                     {
                         state.MessageSeverity=MessageSeverity.Error;
                         state.Message="未能完成切换："+Friendly(ex);
@@ -152,7 +163,7 @@ namespace DailyWallpaperPicker
             // must never turn that confirmed outcome into an apparent failed switch.
             try
             {
-                await RecordConfirmedChoiceAsync(c,batch,Cleanup).ConfigureAwait(false);
+                await RecordConfirmedChoiceAsync(c,batch,Cleanup,library).ConfigureAwait(false);
             }
             finally
             {
@@ -164,7 +175,7 @@ namespace DailyWallpaperPicker
                 Notify();
             }
         }
-        internal async Task RecordConfirmedChoiceAsync(Candidate c,string batch,Func<Task> cleanup)
+        internal async Task RecordConfirmedChoiceAsync(Candidate c,string batch,Func<Task> cleanup,bool library=false)
         {
             bool saveFailed=false;
             lock(sync)
@@ -172,12 +183,13 @@ namespace DailyWallpaperPicker
                 state.Choices.RemoveAll(x=>x.Id==c.Id);
                 state.Choices.Insert(0,new Choice
                 {
-                    Id=c.Id,Utc=UtcNow.ToString("o"),Tags=c.Tags,CachePath=c.CachePath
+                    Id=c.Id,Utc=UtcNow.ToString("o"),Tags=c.Tags,CachePath=c.CachePath,Item=LibraryMetadata(c)
                 });
                 state.Choices=state.Choices.Take(1000).ToList();
                 if(state.BatchId==batch)
                 {
-                    state.AppliedId=c.Id;
+                    // A library action must not hide the parent while its dialog is open.
+                    state.AppliedId=library?null:c.Id;
                     state.MessageSeverity=MessageSeverity.Success;
                     state.Message="已换上："+c.Title;
                 }
@@ -240,6 +252,7 @@ namespace DailyWallpaperPicker
                 {
                     c.Ready=false;
                     c.Stage=DownloadStage.Failed;
+                    c.SafetyBlocked=ex is WallpaperSafetyException;
                     c.Status=ex is WallpaperSafetyException?"壁纸未通过安全检查":"缓存校验失败，请点重试";
                     c.Error=ex.Message;
                 });

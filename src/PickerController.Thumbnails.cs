@@ -43,6 +43,13 @@ namespace DailyWallpaperPicker
             return Thumbnail(c,batch,TimeSpan.FromSeconds(15),currentBatch);
         }
 
+        async Task PrepareCoverAsync(Candidate c,string batch,bool currentBatch)
+        {
+            await Thumbnail(c,batch,TimeSpan.FromSeconds(4),currentBatch,true).ConfigureAwait(false);
+            if(config.VisualRanking&&c.ThumbnailPath!=null&&IsPreparationCurrent(batch,currentBatch))
+                c.Visual=await Task.Run(()=>VisualRanking.Analyze(c.ThumbnailPath),cancellation).ConfigureAwait(false);
+        }
+
         static string ThumbnailFingerprint(string file)
         {
             var info=new FileInfo(file);
@@ -72,7 +79,7 @@ namespace DailyWallpaperPicker
 
         // Failure remains optional and never changes wallpaper readiness. Retry
         // periodically; an explicit Retry bypasses this small network backoff.
-        internal async Task Thumbnail(Candidate c,string batch,TimeSpan timeout,bool currentBatch=false)
+        internal async Task Thumbnail(Candidate c,string batch,TimeSpan timeout,bool currentBatch=false,bool staging=false)
         {
             string temporary=null;
             string retryKey=batch+"|"+c.Id+"|"+c.PreviewUrl;
@@ -82,12 +89,13 @@ namespace DailyWallpaperPicker
                 lock(sync)
                 {
                     var existing=ForBatch(batch);
-                    if(existing==null||!existing.Any(x=>x.Id==c.Id))return;
+                    if(!staging&&(existing==null||!existing.Any(x=>x.Id==c.Id)))return;
                     DateTime next;
                     if(thumbnailRetryAfter.TryGetValue(retryKey,out next)&&UtcNow<next)return;
                 }
                 if(String.IsNullOrWhiteSpace(c.Id)||!c.Id.All(Char.IsDigit))throw new IOException("无效封面编号。");
                 string dir=Path.Combine(data,"thumbnails");
+                CacheStore.NoLinkedAncestors(dir);
                 Directory.CreateDirectory(dir);
                 string file=Path.Combine(dir,c.Id+".img");
                 bool valid=IsKnownThumbnail(file);
@@ -121,7 +129,8 @@ namespace DailyWallpaperPicker
                 if(valid)
                 {
                     lock(sync)thumbnailRetryAfter.Remove(retryKey);
-                    if(!String.Equals(c.ThumbnailPath,file,StringComparison.OrdinalIgnoreCase))
+                    if(staging)c.ThumbnailPath=file;
+                    else if(!String.Equals(c.ThumbnailPath,file,StringComparison.OrdinalIgnoreCase))
                         Update(batch,c.Id,x=>x.ThumbnailPath=file);
                 }
             }

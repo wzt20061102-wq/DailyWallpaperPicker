@@ -25,7 +25,7 @@ namespace DailyWallpaperPicker
                 "Everyone","Scene","Video","Approved","3840 x 2160","1920 x 1080","2560 x 1440"
             }.Contains(t,StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase);
         }
-        static double AspectRank(Candidate c)
+        internal static double AspectRank(Candidate c)
         {
             var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
             double ratio=(double)screen.Width/screen.Height;
@@ -72,13 +72,17 @@ namespace DailyWallpaperPicker
             }
             return retained;
         }
+        internal static IEnumerable<Candidate> Ordered(IEnumerable<Candidate> eligible,string pool,RecommendationFeedback feedback,AppState state,bool exploreClassic)
+        {
+            // LINQ's stable ordering leaves ties in Workshop order.
+            var fitting=eligible.OrderByDescending(AspectRank);
+            if(pool=="newest")return fitting.ThenBy(feedback.Penalty).ThenByDescending(x=>x.CreatedUtc);
+            if(exploreClassic&&pool=="classic")return fitting.ThenBy(feedback.Penalty).ThenBy(x=>Preference(x,state));
+            return fitting.ThenByDescending(x=>Preference(x,state)-4*feedback.Penalty(x));
+        }
         internal static Candidate ChooseRecommendation(List<Candidate> eligible,string pool,RecommendationFeedback feedback,AppState state)
         {
-            if(pool=="newest")return eligible.OrderByDescending(AspectRank).ThenBy(feedback.Penalty).ThenByDescending(x=>x.CreatedUtc).First();
-            return eligible.Select((x,i)=>new
-            {
-                Item=x,Rank=i,Weight=Preference(x,state)-4*feedback.Penalty(x),Aspect=AspectRank(x)
-            }).OrderByDescending(x=>x.Aspect).ThenByDescending(x=>x.Weight).ThenBy(x=>x.Rank).First().Item;
+            return Ordered(eligible,pool,feedback,state,false).First();
         }
     }
 }

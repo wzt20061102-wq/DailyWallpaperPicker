@@ -13,20 +13,20 @@ namespace DailyWallpaperPicker
     {
         private static void SteamPreparationRegressionTests(List<TestResult> results, string fixtureRoot)
         {
-            Check(results, "steam_ready_22_49_is_idle_and_22_50_missing_batch_checks_connection", delegate
+            Check(results, "steam_ready_21_59_is_idle_and_22_00_missing_batch_checks_connection", delegate
             {
-                using (var fixture = new SteamPreparationFixture(fixtureRoot, "s01", SteamPreparationTime(14, 49, 0), (state, project) => state.Candidates = SteamPreparationCards(project, true)))
+                using (var fixture = new SteamPreparationFixture(fixtureRoot, "s01", SteamPreparationTime(13, 59, 0), (state, project) => state.Candidates = SteamPreparationCards(project, true)))
                 {
                     string current = Json.Encode(fixture.Controller.State.Candidates);
                     fixture.Tick();
-                    Require(fixture.ReadinessCalls == 0 && fixture.WorkerCalls == 0, "Ready 22:49 batch unexpectedly contacted Steam.");
-                    fixture.Now = SteamPreparationTime(14, 50, 0);
+                    Require(fixture.ReadinessCalls == 0 && fixture.WorkerCalls == 0, "Ready 21:59 batch unexpectedly contacted Steam.");
+                    fixture.Now = SteamPreparationTime(14, 0, 0);
                     fixture.Tick();
-                    Require(fixture.ReadinessCalls == 1 && fixture.WorkerCalls == 0, "22:50 did not gate the missing next batch before querying.");
+                    Require(fixture.ReadinessCalls == 1 && fixture.WorkerCalls == 0, "22:00 did not gate the missing next batch before querying.");
                     Require(fixture.ReadinessBatches.Single() == Schedule.Prepare(fixture.Now), "Connection gate received the wrong preparation date.");
                     Require(Json.Encode(fixture.Controller.State.Candidates) == current, "Preparing the next batch changed the displayed cards.");
                     fixture.AssertIsolated();
-                    return new { idleBefore2250 = true, readinessCallsAt2250 = 1, realSteamCalls = 0, displayedCardsUnchanged = true };
+                    return new { idleBefore2200 = true, readinessCallsAt2200 = 1, realSteamCalls = 0, displayedCardsUnchanged = true };
                 }
             });
             Check(results, "steam_offline_preparation_resumes_automatically_after_minimum_15_seconds", delegate
@@ -210,9 +210,15 @@ namespace DailyWallpaperPicker
         {
             Check(results, "steam_pending_probe_rejects_" + transition + (repairCurrent ? "_current_repair" : "_preparation"), delegate
             {
-                DateTime start = transition == "prepare_boundary" ? SteamPreparationTime(14, 49, 59) : repairCurrent ? SteamPreparationTime(14, 59, 59) : SteamPreparationTime(15, 5, 0);
-                using (var fixture = new SteamPreparationFixture(fixtureRoot, name, start, null))
+                DateTime start = transition == "prepare_boundary" ? SteamPreparationTime(13, 59, 59) : repairCurrent ? SteamPreparationTime(14, 59, 59) : SteamPreparationTime(15, 5, 0);
+                using (var fixture = new SteamPreparationFixture(fixtureRoot, name, start, (initial,path) =>
                 {
+                    if(!repairCurrent)return;
+                    initial.PreparedBatchId=Schedule.Prepare(start);
+                    initial.PreparedCandidates=SteamPreparationCards(path,true);
+                }))
+                {
+                    string preserved=Json.Encode(fixture.Controller.State.PreparedCandidates);
                     var reply = new TaskCompletionSource<SteamReadiness>();
                     fixture.ReadinessBehavior = batch => reply.Task;
                     Task operation = fixture.Controller.TickAsync();
@@ -225,14 +231,15 @@ namespace DailyWallpaperPicker
                     operation.GetAwaiter().GetResult();
                     var state = fixture.Controller.State;
                     Require(fixture.WorkerCalls == 0, "A stale or cancelled readiness result started Steam work.");
-                    Require(state.Candidates.Count == 0 && state.PreparedCandidates.Count == 0 && state.Seen.Count == 0 && state.SeedTags.Count == 0, "An obsolete readiness result published candidates or preference changes.");
+                    Require((state.Candidates.Count == 0 || (transition=="due_boundary" && Json.Encode(state.Candidates)==preserved))
+                        && Json.Encode(state.PreparedCandidates)==preserved && state.Seen.Count == 0 && state.SeedTags.Count == 0, "An obsolete readiness result published candidates or preference changes.");
                     if (transition == "pause") Require(state.Paused, "Readiness completion cleared the user's pause.");
                     if (transition != "cancel")
                     {
                         if (transition == "pause") fixture.Controller.SetPaused(false);
                         fixture.ReadinessBehavior = null;
                         fixture.Tick();
-                        Require(fixture.ReadinessCalls == 2 && fixture.WorkerCalls == 0, "Stale completion stranded the preparation lock or imposed an error backoff.");
+                        Require(fixture.ReadinessCalls == (transition=="due_boundary"?1:2) && fixture.WorkerCalls == 0, "Stale completion stranded the preparation lock or imposed an error backoff.");
                     }
                     fixture.AssertIsolated();
                     return new { transition = transition, currentBatchRepair = repairCurrent, staleWorkerCalls = 0, stalePublications = 0, nextTickRemainsUsable = transition != "cancel" };

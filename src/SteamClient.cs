@@ -19,6 +19,7 @@ namespace DailyWallpaperPicker
         public string installPath { get; set; }
         public int? appId { get; set; }
         public int? eResult { get; set; }
+        public bool safetyBlocked { get; set; }
         public bool? loggedOn { get; set; }
         public bool? subscribedBefore { get; set; }
         public bool? subscribedAfter { get; set; }
@@ -101,6 +102,8 @@ namespace DailyWallpaperPicker
                     reply = Json.Read<WorkerReply>(response);
                     if (reply == null || !reply.ok || result.ExitCode != 0)
                     {
+                        if (verb == "download" && reply != null && reply.appId == 431960 && reply.safetyBlocked)
+                            throw new WallpaperSafetyException("未通过工坊资料检查，已阻止下载。");
                         int? eResult = reply != null && !reply.ok && reply.appId == 431960 ? reply.eResult : null;
                         throw new SteamWorkerException("Steam：" + (reply == null ? result.Error : reply.error ?? result.Error), eResult);
                     }

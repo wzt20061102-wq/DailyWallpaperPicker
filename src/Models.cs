@@ -20,6 +20,9 @@ namespace DailyWallpaperPicker
     }
     public class Candidate
     {
+        public double[] Visual { get; set; }
+        public bool SafetyBlocked { get; set; }
+        public bool FromReserve { get; set; }
         public string Id
         {
             get;
@@ -118,6 +121,7 @@ namespace DailyWallpaperPicker
     }
     public class Choice
     {
+        public Candidate Item { get; set; }
         public string Id
         {
             get;
@@ -154,6 +158,11 @@ namespace DailyWallpaperPicker
     }
     public class AppState
     {
+        public List<Candidate> Favorites { get; set; }
+        public List<Candidate> Reserves { get; set; }
+        public string TimingBatch { get; set; }
+        public string LastTimedBatch { get; set; }
+        public int ExtraLeadMinutes { get; set; }
         public int SchemaVersion
         {
             get;
@@ -226,16 +235,22 @@ namespace DailyWallpaperPicker
         }
         public AppState()
         {
+            Favorites=new List<Candidate>();
+            Reserves=new List<Candidate>();
             Candidates=new List<Candidate>();
             PreparedCandidates=new List<Candidate>();
             Choices=new List<Choice>();
             Seen=new List<Shown>();
             SeedTags=new Dictionary<string,double>();
-            Message="每天 23:00，为你准备三张新壁纸";
+            Message="正在准备三张候选。";
         }
     }
     public class PickerConfig
     {
+        public string ReminderTime { get; set; }
+        public int LeadMinutes { get; set; }
+        public int ReserveCount { get; set; }
+        public bool VisualRanking { get; set; }
         // Per-profile fallback for machines whose WPF hardware compositor is blank.
         // False keeps the platform default; this never changes Windows graphics settings.
         public bool UseSoftwareRendering { get; set; }
@@ -261,6 +276,10 @@ namespace DailyWallpaperPicker
         }
         public PickerConfig()
         {
+            ReminderTime="23:00";
+            LeadMinutes=60;
+            ReserveCount=3;
+            VisualRanking=true;
             MaxSizeMB=300;
             RetainCount=10;
         }
@@ -500,15 +519,15 @@ namespace DailyWallpaperPicker
         {
             return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc,DateTimeKind.Utc),TimeZoneInfo.FindSystemTimeZoneById("China Standard Time"));
         }
-        public static string Due(DateTime utc)
+        public static string Due(DateTime utc) { return ForTime(utc,"23:00",0); }
+        public static string Prepare(DateTime utc) { return ForTime(utc,"23:00",60); }
+        public static string ForTime(DateTime utc,string reminder,int lead)
         {
-            DateTime d=Beijing(utc);
-            return (d.TimeOfDay>=TimeSpan.FromHours(23)?d.Date:d.Date.AddDays(-1)).ToString("yyyy-MM-dd");
-        }
-        public static string Prepare(DateTime utc)
-        {
-            DateTime d=Beijing(utc);
-            return (d.TimeOfDay>=new TimeSpan(22,50,0)?d.Date:d.Date.AddDays(-1)).ToString("yyyy-MM-dd");
+            DateTime time;
+            if(!DateTime.TryParseExact(reminder,"HH:mm",CultureInfo.InvariantCulture,DateTimeStyles.NoCurrentDateDefault,out time))
+                throw new ArgumentException("提醒时间应为 00:00 到 23:59。");
+            // Shift before taking the date. An early start can cross midnight or New Year.
+            return Beijing(utc).AddMinutes(lead).Subtract(time.TimeOfDay).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
         }
     }
 }

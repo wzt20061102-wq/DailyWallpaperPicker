@@ -14,12 +14,14 @@ namespace DailyWallpaperPicker
     /// <summary>Shared visual tokens and control templates; no application state.</summary>
     internal static class PickerStyles
     {
-        internal static readonly Brush CanvasBrush = Brush("#17181C");
-        internal static readonly Brush CardBrush = Brush("#23252B");
-        internal static readonly Brush BorderBrushToken = Brush("#31343C");
-        internal static readonly Brush TextBrush = Brush("#F2F3F5");
-        internal static readonly Brush MutedBrush = Brush("#A4A8B4");
-        internal static readonly Brush AccentBrush = Brush("#C5CAFF");
+        internal static readonly Brush CanvasBrush = Brush("#16171D");
+        internal static readonly Brush CardBrush = Brush("#22242E");
+        internal static readonly Brush BorderBrushToken = Brush("#363844");
+        internal static readonly Brush TextBrush = Brush("#F5F5FC");
+        internal static readonly Brush MutedBrush = Brush("#B2B5C5");
+        internal static readonly Brush AccentBrush = Brush("#C7C6FF");
+        internal static readonly Brush NoticeBrush = Brush("#B1D1F9");
+        internal static readonly Brush ReadyBrush = Brush("#A8E6D0");
         internal static readonly Brush AccentTextBrush = Brush("#20243A");
         internal static readonly Brush ErrorBrush = Brush("#FFB4AB");
         internal static Brush Brush(string color)
@@ -37,7 +39,7 @@ namespace DailyWallpaperPicker
             style.Setters.Add(new Setter(Control.BorderBrushProperty, BorderBrushToken));
             style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
             style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12, 7, 12, 7)));
-            style.Setters.Add(new Setter(Control.MinHeightProperty, 40.0));
+            style.Setters.Add(new Setter(Control.MinHeightProperty, 42.0));
             style.Setters.Add(new Setter(Control.FontSizeProperty, 13.0));
             style.Setters.Add(new Setter(Control.FontFamilyProperty, new FontFamily("Microsoft YaHei UI")));
             style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Center));
@@ -157,6 +159,25 @@ namespace DailyWallpaperPicker
                 button.FontWeight = FontWeights.SemiBold;
             }
             AutomationProperties.SetName(button, name);
+            return button;
+        }
+
+        internal static Button IconButton(string name, string geometry)
+        {
+            var button = MakeButton("", name, false);
+            button.ToolTip = name;
+            button.Content = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(geometry), Stretch = Stretch.Uniform,
+                Width = 17, Height = 17, StrokeThickness = 1.55, Stroke = MutedBrush,
+                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round, Fill = Brushes.Transparent
+            };
+            button.Width = 36;
+            button.MinHeight = 36;
+            button.Padding = new Thickness(0);
+            button.Background = Brushes.Transparent;
+            button.BorderBrush = Brushes.Transparent;
             return button;
         }
 

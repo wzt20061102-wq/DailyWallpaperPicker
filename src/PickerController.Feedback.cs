@@ -32,7 +32,7 @@ namespace DailyWallpaperPicker
                 if (acting || disliking) throw new InvalidOperationException("正在处理上一张壁纸，请稍等。");
                 batch = state.BatchId;
                 var current = state.Candidates.FirstOrDefault(c => c.Id == itemId);
-                if (batch != Schedule.Due(UtcNow) || current == null) throw new IOException("候选已更新，请重新选择。");
+                if (batch != DueBatch() || current == null) throw new IOException("候选已更新，请重新选择。");
                 candidate = Json.Decode<Candidate>(Json.Encode(current));
                 disliking = true;
             }
@@ -42,7 +42,7 @@ namespace DailyWallpaperPicker
                 {
                     feedbackStore.Record(candidate, UtcNow);
                     recorded = true;
-                    if (batch == state.BatchId && batch == Schedule.Due(UtcNow))
+                    if (batch == state.BatchId && batch == DueBatch())
                     {
                         state.MessageSeverity = MessageSeverity.Info;
                         state.Message = "已记住不喜欢，正在换一张…";
@@ -56,12 +56,12 @@ namespace DailyWallpaperPicker
                 // The click remains recorded even when the displayed day changed while waiting.
                 lock (sync)
                 {
-                    if (batch != state.BatchId || batch != Schedule.Due(UtcNow)) return;
+                    if (batch != state.BatchId || batch != DueBatch()) return;
                 }
                 await PrepareBatch(batch, ReadPreferences(data), feedbackStore.Read(), true).ConfigureAwait(false);
                 lock (sync)
                 {
-                    if (batch == state.BatchId && batch == Schedule.Due(UtcNow))
+                    if (batch == state.BatchId && batch == DueBatch())
                     {
                         state.MessageSeverity = state.Candidates.All(c => c.Ready) ? MessageSeverity.Success : MessageSeverity.Info;
                         state.Message = state.Candidates.All(c => c.Ready) ? "已换一张，今后会减少相似题材的推荐。" : "已记住不喜欢，新候选仍在准备；桌面保持不变。";
@@ -78,7 +78,7 @@ namespace DailyWallpaperPicker
                 string message = (recorded ? "已记住不喜欢，但换一张暂未完成：" : "未能记录不喜欢：") + Friendly(ex);
                 lock (sync)
                 {
-                    if (batch == state.BatchId && batch == Schedule.Due(UtcNow))
+                    if (batch == state.BatchId && batch == DueBatch())
                     {
                         state.MessageSeverity = MessageSeverity.Error;
                         state.Message = message;

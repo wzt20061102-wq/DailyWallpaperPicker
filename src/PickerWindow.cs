@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,7 +21,7 @@ using System.Windows.Media;
 namespace DailyWallpaperPicker
 {
     /// <summary>A presentation-only window. Applying a wallpaper requires the explicit Use button.</summary>
-    public sealed class PickerWindow : Window, ICardActions
+    public sealed class PickerWindow : Window, ICardActions, ICardSelection
     {
 
         private readonly PickerController _controller;
@@ -29,6 +30,10 @@ namespace DailyWallpaperPicker
         private readonly TextBlock _batchLabel;
         private readonly TextBlock _statusLabel;
         private readonly TextBlock _pauseLabel;
+        private readonly TextBlock _readiness;
+        private readonly TextBlock _schedule;
+        private readonly Button _library;
+        private readonly Button _preferences;
         private readonly Button _retryButton;
         private readonly TrayManager _tray;
         private readonly HoverPreviewManager _hover;
@@ -37,6 +42,7 @@ namespace DailyWallpaperPicker
         private string _interactionMessage;
         private bool _interactionFailed;
         private bool _actionRunning;
+        private bool _dialogOpen;
         private bool _disposed;
         private int _renderQueued;
         public bool AllowClose { get; set; }
@@ -55,14 +61,14 @@ namespace DailyWallpaperPicker
             _controller = controller;
             _hover = new HoverPreviewManager(controller, Dispatcher, _cards, delegate
             {
-                return !_disposed && IsVisible && WindowState != WindowState.Minimized && !_actionRunning;
+                return !_disposed && IsVisible && WindowState != WindowState.Minimized && !_actionRunning && !_dialogOpen;
             });
             _lastAppliedId = controller.State == null ? null : controller.State.AppliedId;
             _lastBatchId = controller.State == null ? null : controller.State.BatchId;
             Title = "每日壁纸 · 三选一";
-            Width = Math.Min(960, Math.Max(320, SystemParameters.WorkArea.Width - 32));
-            Height = Math.Min(584, Math.Max(240, SystemParameters.WorkArea.Height - 32));
-            MinWidth = Math.Min(740, Width);
+            Width = Math.Min(1040, Math.Max(320, SystemParameters.WorkArea.Width - 32));
+            Height = Math.Min(606, Math.Max(240, SystemParameters.WorkArea.Height - 32));
+            MinWidth = Math.Min(560, Width);
             MinHeight = Math.Min(440, Height);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             ResizeMode = ResizeMode.CanResize;
@@ -91,22 +97,35 @@ namespace DailyWallpaperPicker
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var heading = new StackPanel();
-            heading.Children.Add(new TextBlock { Text = "今日精选", FontSize = 28, FontWeight = FontWeights.SemiBold });
-            heading.Children.Add(new TextBlock
-            {
-                Text = "三张壁纸，选你喜欢的。",
-                Foreground = PickerStyles.MutedBrush, Margin = new Thickness(0, 7, 8, 0), TextWrapping = TextWrapping.Wrap
-            });
+            var title = new StackPanel { Orientation = Orientation.Horizontal };
+            title.Children.Add(new TextBlock { Text = "今日精选", FontSize = 27, FontWeight = FontWeights.SemiBold });
+            _batchLabel = new TextBlock { Foreground = PickerStyles.MutedBrush, FontSize = 13, Margin = new Thickness(15, 0, 0, 3), VerticalAlignment = VerticalAlignment.Bottom };
+            title.Children.Add(_batchLabel);
+            heading.Children.Add(title);
+            var summary = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
+            _readiness = new TextBlock { FontSize = 13, FontWeight = FontWeights.Medium };
+            AutomationProperties.SetName(_readiness, "已就绪的壁纸数量");
+            AutomationProperties.SetAutomationId(_readiness, "ReadyCount");
+            summary.Children.Add(_readiness);
+            _pauseLabel = new TextBlock { Foreground = PickerStyles.AccentBrush, Margin = new Thickness(14, 0, 0, 0), Visibility = Visibility.Collapsed };
+            summary.Children.Add(_pauseLabel);
+            heading.Children.Add(summary);
             header.Children.Add(heading);
-            var headerRight = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            _batchLabel = new TextBlock { Foreground = PickerStyles.MutedBrush, FontSize = 12, TextAlignment = TextAlignment.Center };
-            _pauseLabel = new TextBlock { Foreground = PickerStyles.AccentBrush, FontSize = 12, TextAlignment = TextAlignment.Right, Margin = new Thickness(0, 7, 0, 0), Visibility = Visibility.Collapsed };
-            headerRight.Children.Add(new Border
-            {
-                Background = PickerStyles.CardBrush, BorderBrush = PickerStyles.BorderBrushToken, BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9), Padding = new Thickness(12, 7, 12, 7), Child = _batchLabel
-            });
-            headerRight.Children.Add(_pauseLabel);
+            var headerRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            _library = PickerStyles.MakeButton("收藏与历史", "查看收藏与使用历史", false);
+            _library.Background = PickerStyles.CardBrush;
+            _library.Margin = new Thickness(0, 0, 10, 0);
+            AutomationProperties.SetAutomationId(_library, "OpenLibrary");
+            KeyboardNavigation.SetTabIndex(_library, 0);
+            _library.Click += delegate { OpenDialog(true); };
+            _preferences = PickerStyles.MakeButton("设置", "设置提醒时间和推荐偏好", false);
+            _preferences.Background = PickerStyles.CardBrush;
+            _preferences.MinWidth = 68;
+            AutomationProperties.SetAutomationId(_preferences, "OpenPreferences");
+            KeyboardNavigation.SetTabIndex(_preferences, 1);
+            _preferences.Click += delegate { OpenDialog(false); };
+            headerRight.Children.Add(_library);
+            headerRight.Children.Add(_preferences);
             Grid.SetColumn(headerRight, 1);
             header.Children.Add(headerRight);
             root.Children.Add(header);
@@ -131,9 +150,31 @@ namespace DailyWallpaperPicker
             for (int i = 0; i < _cards.Length; i++)
             {
                 _cards[i] = new CardView(this, i);
+                cardGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 Grid.SetColumn(_cards[i].Root, i * 2);
                 cardGrid.Children.Add(_cards[i].Root);
             }
+            cardGrid.SizeChanged += delegate(object sender, SizeChangedEventArgs args)
+            {
+                if (!args.WidthChanged) return;
+                bool narrow = cardGrid.ActualWidth < 680;
+                for (int i = 0; i < _cards.Length; i++)
+                {
+                    var card = _cards[i].Root;
+                    _cards[i].FitStackedLayout(narrow, cardGrid.ActualWidth);
+                    Grid.SetColumn(card, narrow ? 0 : i * 2);
+                    Grid.SetColumnSpan(card, narrow ? 5 : 1);
+                    Grid.SetRow(card, narrow ? i : 0);
+                    card.Margin = new Thickness(0, narrow && i > 0 ? 16 : 0, 0, 0);
+                }
+            };
+            header.SizeChanged += delegate
+            {
+                bool compact = header.ActualWidth < 445;
+                _batchLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                _library.Content = compact ? "记录" : "收藏与历史";
+                _preferences.MinWidth = compact ? 0 : 68;
+            };
 
             var footer = new Grid { Margin = new Thickness(0, 23, 0, 0) };
             footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -142,23 +183,20 @@ namespace DailyWallpaperPicker
             _statusLabel = new TextBlock { Foreground = PickerStyles.MutedBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 38, Margin = new Thickness(0, 0, 0, 5), Visibility = Visibility.Collapsed };
             AutomationProperties.SetName(_statusLabel, "推荐状态");
             footerCopy.Children.Add(_statusLabel);
-            footerCopy.Children.Add(new TextBlock
-            {
-                Text = "每天 23:00 更新 · 不选就保持原样",
-                Foreground = PickerStyles.MutedBrush, FontSize = 12
-            });
+            _schedule = new TextBlock { Foreground = PickerStyles.MutedBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            footerCopy.Children.Add(_schedule);
             footer.Children.Add(footerCopy);
             var footerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _retryButton = PickerStyles.MakeButton("重试", "重试今日壁纸", false);
             AutomationProperties.SetAutomationId(_retryButton, "RetryToday");
-            KeyboardNavigation.SetTabIndex(_retryButton, 9);
+            KeyboardNavigation.SetTabIndex(_retryButton, 17);
             _retryButton.MinWidth = 62;
             _retryButton.Margin = new Thickness(0, 0, 8, 0);
             _retryButton.Visibility = Visibility.Collapsed;
             _retryButton.Click += async delegate { await RunAction(_controller.RetryAsync, "正在重新连接，请稍等…"); };
             var laterButton = PickerStyles.MakeButton("暂时不选", "暂时不选并收起到托盘", false);
             AutomationProperties.SetAutomationId(laterButton, "HideToTray");
-            KeyboardNavigation.SetTabIndex(laterButton, 10);
+            KeyboardNavigation.SetTabIndex(laterButton, 18);
             laterButton.MinWidth = 94;
             laterButton.Background = Brushes.Transparent;
             laterButton.BorderBrush = Brushes.Transparent;
@@ -181,7 +219,7 @@ namespace DailyWallpaperPicker
             Closed += WindowClosed;
             Deactivated += delegate { _hover.StopHover("window-deactivated"); };
             IsVisibleChanged += delegate { if (!IsVisible) _hover.ClosePreparedVideos("window-hidden"); else _hover.PrepareHoverPreviews(); };
-            StateChanged += delegate { if (WindowState == WindowState.Minimized) _hover.ClosePreparedVideos("window-minimized"); else _hover.PrepareHoverPreviews(); };
+            StateChanged += delegate { if (WindowState == WindowState.Minimized) _hover.ClosePreparedVideos("window-minimized"); else Render(); };
             PreviewKeyDown += delegate(object sender, KeyEventArgs args)
             {
                 if (args.Key == Key.Escape)
@@ -206,10 +244,10 @@ namespace DailyWallpaperPicker
             Rect area = SystemParameters.WorkArea;
             double availableWidth = Math.Max(320, area.Width - 32);
             double availableHeight = Math.Max(240, area.Height - 32);
-            MinWidth = Math.Min(740 * scale, availableWidth);
+            MinWidth = Math.Min(560 * scale, availableWidth);
             MinHeight = Math.Min(440 * scale, availableHeight);
-            Width = Math.Min(960 * scale, availableWidth);
-            Height = Math.Min(584 * scale, availableHeight);
+            Width = Math.Min(1040 * scale, availableWidth);
+            Height = Math.Min(606 * scale, availableHeight);
             var transform = new ScaleTransform(scale, scale);
             transform.Freeze();
             _layoutRoot.LayoutTransform = transform;
@@ -225,7 +263,6 @@ namespace DailyWallpaperPicker
             if (!Dispatcher.CheckAccess()) { OnUi(delegate { ShowPicker(userInitiated); }); return; }
             if (_disposed) return;
             IntPtr foregroundBefore = GetForegroundWindow();
-            Render();
             ShowActivated = userInitiated;
             ShowInTaskbar = true;
             if (!IsVisible) Show();
@@ -236,7 +273,7 @@ namespace DailyWallpaperPicker
             }
             if (userInitiated) Activate();
             _hover.SuppressPreparation = false;
-            _hover.PrepareHoverPreviews();
+            Render();
             _controller.Log("WINDOW SHOW manual=" + userInitiated + " foregroundBefore=" + foregroundBefore.ToInt64() + " foregroundAfter=" + GetForegroundWindow().ToInt64() + " topmost=" + Topmost);
         }
 
@@ -249,6 +286,28 @@ namespace DailyWallpaperPicker
             Hide();
             ShowInTaskbar = false;
             _controller.Log("WINDOW HIDE to tray; preview close requested");
+        }
+
+        private void OpenDialog(bool library)
+        {
+            if (_disposed || _dialogOpen || _controller.Busy || _actionRunning) return;
+            _dialogOpen = true;
+            _hover.ClosePreparedVideos("dialog");
+            try
+            {
+                _controller.HidePreview();
+                _interactionMessage = null;
+                _interactionFailed = false;
+                Window dialog = library ? (Window)new LibraryWindow(_controller) : new PreferencesWindow(_controller);
+                dialog.Owner = this;
+                dialog.ShowDialog();
+            }
+            catch (Exception ex) { ShowFailure("窗口操作未完成", ex); }
+            finally
+            {
+                _dialogOpen = false;
+                if (!_disposed) Render();
+            }
         }
 
         private void RequestExit()
@@ -316,24 +375,41 @@ namespace DailyWallpaperPicker
             }
             DateTime day;
             _batchLabel.Text = DateTime.TryParse(state.BatchId, CultureInfo.InvariantCulture, DateTimeStyles.None, out day)
-                ? day.ToString("MM 月 dd 日", CultureInfo.InvariantCulture) : "每天 23:00";
+                ? day.ToString("MM 月 dd 日", CultureInfo.InvariantCulture) : "每天 " + _controller.ReminderText;
             _pauseLabel.Text = "每日推荐已暂停";
             _pauseLabel.Visibility = state.Paused ? Visibility.Visible : Visibility.Collapsed;
             _tray.SetPaused(state.Paused);
+            _schedule.Text = state.Paused ? "已暂停提醒  ·  不选就保留当前壁纸" :
+                "每天 " + _controller.ReminderText + " 提醒  ·  不选就保留当前壁纸";
             var items = state.Candidates == null ? new List<Candidate>() : state.Candidates;
             bool unavailable = _controller.Busy || _actionRunning;
-            for (int i = 0; i < _cards.Length; i++) _cards[i].Update(i < items.Count ? items[i] : null, unavailable);
+            _library.IsEnabled = _preferences.IsEnabled = !unavailable;
+            for (int i = 0; i < _cards.Length; i++)
+            {
+                Candidate item = i < items.Count ? items[i] : null;
+                bool favorite = item != null && state.Favorites != null && state.Favorites.Any(x => x.Id == item.Id);
+                _cards[i].Update(item, unavailable, favorite);
+            }
+            string[] ready = items.Where(CardView.IsReady).Select(x => x.Id).ToArray();
+            if (IsVisible && !_dialogOpen && WindowState != WindowState.Minimized && ready.Length > 0)
+                _controller.MarkDisplayed(state.BatchId, ready);
+            bool allReady = ready.Length == 3;
+            _readiness.Text = "已就绪  " + ready.Length.ToString(CultureInfo.InvariantCulture) + " / 3";
+            _readiness.Foreground = allReady ? PickerStyles.ReadyBrush : PickerStyles.NoticeBrush;
             string message = String.IsNullOrWhiteSpace(_interactionMessage) ? state.Message : _interactionMessage;
             MessageSeverity severity = String.IsNullOrWhiteSpace(_interactionMessage)
                 ? state.MessageSeverity : (_interactionFailed ? MessageSeverity.Error : MessageSeverity.Info);
             bool failed = severity == MessageSeverity.Error;
-            bool allReady = items.Count == 3;
-            foreach (Candidate item in items) if (!item.Ready || !String.IsNullOrEmpty(item.Error)) allReady = false;
-            bool showMessage = !String.IsNullOrWhiteSpace(message) && (unavailable || failed || severity == MessageSeverity.Info);
+            bool showMessage = !String.IsNullOrWhiteSpace(message) && (unavailable || failed || severity == MessageSeverity.Info || severity == MessageSeverity.Success);
+            bool blocked = items.Any(x => x.SafetyBlocked);
+            if (message == "部分壁纸未完成下载或安全检查。")
+                message = blocked ? "部分壁纸未通过安全检查。" : "部分壁纸仍在准备中。";
+            message = CardView.UserNotice(message, blocked ? "部分壁纸未通过安全检查。" : "操作暂未完成，可稍后重试。");
             _statusLabel.Text = message;
             _statusLabel.ToolTip = message;
             _statusLabel.Visibility = showMessage ? Visibility.Visible : Visibility.Collapsed;
-            _statusLabel.Foreground = failed ? PickerStyles.ErrorBrush : PickerStyles.MutedBrush;
+            _statusLabel.Foreground = (blocked || _interactionFailed || failed && allReady) ? PickerStyles.ErrorBrush :
+                severity == MessageSeverity.Success ? PickerStyles.ReadyBrush : PickerStyles.NoticeBrush;
             _retryButton.IsEnabled = !unavailable;
             _retryButton.Visibility = !allReady || failed ? Visibility.Visible : Visibility.Collapsed;
             _hover.PrepareHoverPreviews();
@@ -417,6 +493,21 @@ namespace DailyWallpaperPicker
         Task ICardActions.DislikeAsync(string id)
         {
             return RunAction(delegate { return _controller.DislikeAsync(id); }, "正在换一张…");
+        }
+        Task ICardSelection.SwapAsync(string id)
+        {
+            return RunAction(delegate { return _controller.SwapAsync(id); }, "正在换一张，不影响偏好…");
+        }
+        void ICardSelection.ToggleFavorite(string id)
+        {
+            try
+            {
+                _interactionMessage = null;
+                _interactionFailed = false;
+                _controller.ToggleFavorite(id);
+                Render();
+            }
+            catch (Exception ex) { ShowFailure("收藏操作未完成", ex); }
         }
         Task ICardActions.ApplyAsync(string id)
         {

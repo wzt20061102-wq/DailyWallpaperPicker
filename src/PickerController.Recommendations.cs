@@ -18,12 +18,12 @@ namespace DailyWallpaperPicker
 {
     public partial class PickerController
     {
-        async Task ImportSeeds(string batch,bool currentBatch)
+        string[] LocalSeedIds()
         {
-            lock(sync)if(state.SeedImported)return;
             string p=Path.Combine(Path.GetDirectoryName(config.WallpaperExe),"config.json");
             var configText=File.ReadAllText(p,Encoding.UTF8);
             var root=Json.Decode<Dictionary<string,object>>(configText);
+            if(root==null)return new string[0];
             var owner=root.Values.OfType<Dictionary<string,object>>().FirstOrDefault(x=>x.ContainsKey("general"));
             var g=owner==null?null:owner["general"] as Dictionary<string,object>;
             string selected="";
@@ -32,7 +32,21 @@ namespace DailyWallpaperPicker
                 if(g.ContainsKey("wallpaperconfigrecent"))selected+=Json.Encode(g["wallpaperconfigrecent"]);
                 if(g.ContainsKey("wallpaperconfig"))selected+=Json.Encode(g["wallpaperconfig"]);
             }
-            string[] ids=Regex.Matches(selected,@"431960[/\\]+(\d+)").Cast<Match>().Select(x=>x.Groups[1].Value).Distinct().Take(20).ToArray();
+            return Regex.Matches(selected,@"431960[/\\]+(\d+)").Cast<Match>().Select(x=>x.Groups[1].Value).Distinct().Take(20).ToArray();
+        }
+
+        async Task ImportSeeds(string batch,bool currentBatch)
+        {
+            lock(sync)if(state.SeedImported)return;
+            // An unreadable optional preference source must not prevent first use.
+            // Only handle local configuration errors; Steam and cancellation still propagate.
+            string[] ids;
+            try { ids=LocalSeedIds(); }
+            catch(IOException) { ids=new string[0]; }
+            catch(UnauthorizedAccessException) { ids=new string[0]; }
+            catch(ArgumentException) { ids=new string[0]; }
+            catch(InvalidOperationException) { ids=new string[0]; }
+            catch(FormatException) { ids=new string[0]; }
             if(ids.Length>0)
             {
                 var r=await CallPreparationSteamAsync(batch,currentBatch,"query",new
@@ -54,7 +68,7 @@ namespace DailyWallpaperPicker
                 state.SeedImported=true;
                 Save();
             }
-            Log("Imported local wallpaper preference seed (no account data exported).");
+            LogSafely(ids.Length==0?"No optional preference seeds available.":"Imported Workshop preference tags.");
         }
         internal static RecommendationPreferences ReadPreferences(string directory)
         {
@@ -77,21 +91,23 @@ namespace DailyWallpaperPicker
         {
             lock(sync)return RecommendationSelector.ChooseRecommendation(eligible,pool,feedback,state);
         }
-        async Task PrepareBatch(string batch, RecommendationPreferences preferences, RecommendationFeedback feedback, bool currentBatch)
+        async Task PrepareBatch(string batch, RecommendationPreferences preferences, RecommendationFeedback feedback, bool currentBatch,string skipId=null)
         {
             if (!IsPreparationCurrent(batch, currentBatch)) return;
             await ImportSeeds(batch,currentBatch).ConfigureAwait(false);
             if (!IsPreparationCurrent(batch, currentBatch)) return;
             List<Candidate> items;
+            int revision;
             lock (sync)
             {
+                revision=reserveRevision;
                 feedback = feedbackStore.Read();
                 var existing = ForBatch(batch);
                 items = existing == null ? null : existing.ToList();
             }
-            if (items == null || items.Count != 3 || items.Any(c => !preferences.Allows(c) || !feedback.Allows(c)))
+            if (skipId!=null || items == null || items.Count != 3 || items.Any(c => !preferences.Allows(c) || !feedback.Allows(c) || c.FileSize>MaxBytes))
             {
-                var retained = RetainAllowedCandidates(items == null ? null : items.Where(feedback.Allows), preferences, (long)config.MaxSizeMB * 1024 * 1024);
+                var retained = RetainAllowedCandidates(items == null ? null : items.Where(c=>c.Id!=skipId&&feedback.Allows(c)), preferences, (long)config.MaxSizeMB * 1024 * 1024);
                 items = new List<Candidate>();
                 foreach (string pool in new[]
                 {
@@ -115,18 +131,48 @@ namespace DailyWallpaperPicker
                         // A valid click can arrive during this query. Never commit a stale feedback snapshot.
                         lock (sync)
                         {
+                            if(revision!=reserveRevision)return;
                             feedback = feedbackStore.Read();
                             string oldest = Schedule.Beijing(UtcNow).AddDays(-90).ToString("yyyy-MM-dd");
                             eligible = (reply.items ?? new List<Candidate>()).Where(c =>
                                 Eligible(c, (long)config.MaxSizeMB * 1024 * 1024) &&
                                 preferences.Allows(c) && feedback.Allows(c) &&
                                 !items.Any(x => x.Id == c.Id) && !retained.Any(x => x.Id == c.Id) &&
-                                !state.Seen.Any(h => h.Id == c.Id && String.CompareOrdinal(h.Date, oldest) >= 0) &&
-                                !state.Choices.Any(h => h.Id == c.Id)).ToList();
+                                c.Id!=skipId && IsFresh(c,oldest)).ToList();
                         }
                     }
                     if (eligible.Count == 0) throw new IOException("暂时没有足够的不重复候选，稍后会重试。");
-                    Candidate pick = ChooseRecommendation(eligible, pool, feedback);
+                    Candidate pick;
+                    if(config.VisualRanking)
+                    {
+                        AppState snapshot=State;
+                        var shortlist=VisualRanking.Shortlist(eligible,pool,feedback,snapshot,3);
+                        var added=new List<string>();
+                        pick=null;
+                        try
+                        {
+                            foreach(var entry in shortlist)
+                            {
+                                if(!IsPreparationCurrent(batch,currentBatch))return;
+                                string file=Path.Combine(data,"thumbnails",entry.Id+".img");
+                                bool existed=File.Exists(file);
+                                entry.ThumbnailPath=null;
+                                await PrepareCoverAsync(entry,batch,currentBatch).ConfigureAwait(false);
+                                if(!existed&&entry.ThumbnailPath==file)added.Add(file);
+                            }
+                            pick=VisualRanking.Pick(shortlist,pool,feedback,snapshot,items);
+                            if(pick==null)throw new IOException("暂时没有匹配的候选。");
+                        }
+                        finally
+                        {
+                            // Never remove a cover that predated this ranking pass.
+                            foreach(string path in added)if(pick==null||pick.ThumbnailPath!=path)
+                            {
+                                try { File.Delete(path); } catch(IOException) { } catch(UnauthorizedAccessException) { }
+                            }
+                        }
+                    }
+                    else pick=ChooseRecommendation(eligible,pool,feedback);
                     pick.Pool = pool;
                     pick.Status = "等待下载";
                     pick.Stage = DownloadStage.Pending;
@@ -138,7 +184,7 @@ namespace DailyWallpaperPicker
                     if (!IsPreparationCurrent(batch, currentBatch)) return;
                     // Commit and feedback acceptance share sync, closing the last query-to-commit race.
                     var currentFeedback = feedbackStore.Read();
-                    if (acting || items.Any(c => !currentFeedback.Allows(c)))
+                    if (revision!=reserveRevision || acting || items.Any(c => !currentFeedback.Allows(c)))
                     {
                         nextTry = UtcNow.AddSeconds(15);
                         return;
@@ -153,10 +199,6 @@ namespace DailyWallpaperPicker
                         state.PreparedBatchId = batch;
                         state.PreparedCandidates = items;
                     }
-                    foreach (var candidate in items) if (!state.Seen.Any(x => x.Id == candidate.Id && x.Date == batch)) state.Seen.Add(new Shown
-                    {
-                        Id = candidate.Id, Date = batch
-                    });
                     string oldest = Schedule.Beijing(UtcNow).AddDays(-90).ToString("yyyy-MM-dd");
                     state.Seen = state.Seen.Where(x => String.CompareOrdinal(x.Date, oldest) >= 0).ToList();
                     cleanupPending = true;

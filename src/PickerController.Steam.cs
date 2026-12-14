@@ -25,7 +25,7 @@ namespace DailyWallpaperPicker
         async Task<WorkerReply> CallPreparationSteamAsync(string batch,bool currentBatch,string verb,object input,Action<WorkerProgress> progress)
         {
             if(!IsPreparationCurrent(batch,currentBatch))throw new PreparationSupersededException();
-            string launchBatch=Schedule.Prepare(UtcNow);
+            string launchBatch=PreparationBatch();
             var readiness=await checkSteamReadiness(launchBatch).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
             if(!IsPreparationCurrent(batch,currentBatch))throw new PreparationSupersededException();

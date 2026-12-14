@@ -24,7 +24,7 @@ namespace DailyWallpaperPicker
         readonly string data,statePath,cache;
         readonly CancellationToken cancellation;
         readonly FeedbackStore feedbackStore;
-        readonly PickerConfig config;
+        volatile PickerConfig config;
         readonly SteamClient steam;
         readonly WallpaperBridge wallpaper;
         readonly Func<DateTime> clock;
@@ -71,6 +71,7 @@ namespace DailyWallpaperPicker
             }
         }
         readonly WallpaperSafety wallpaperSafety;
+        readonly Func<bool> canRefill;
 
         public PickerController(string dataDirectory):this(dataDirectory,CancellationToken.None)
         {
@@ -101,10 +102,13 @@ namespace DailyWallpaperPicker
             feedbackStore=new FeedbackStore(data);
             cache=Path.Combine(data,"cache");
             Directory.CreateDirectory(cache);
+            nextReserveTry=UtcNow.AddMinutes(2);
             statePath=Path.Combine(data,"state.json");
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             string conf=Path.Combine(data,"config.json");
             config=File.Exists(conf)?Json.Read<PickerConfig>(conf):InstallationDiscovery.Discover();
+            if(config==null)throw new IOException("本地设置无效。");
+            ValidateSettings(config);
             if(!File.Exists(conf))Json.Write(conf,config);
             state=File.Exists(statePath)?Json.Read<AppState>(statePath):new AppState();
             if(state==null)throw new IOException("状态记录为空，请保留 state.json 并使用 .previous 恢复。");
@@ -112,9 +116,15 @@ namespace DailyWallpaperPicker
             if(state.PreparedCandidates==null)state.PreparedCandidates=new List<Candidate>();
             if(state.SeedTags==null)state.SeedTags=new Dictionary<string,double>();
             StateMigration.Upgrade(state);
+            if(state.Favorites==null)state.Favorites=new List<Candidate>();
+            if(state.Reserves==null)state.Reserves=new List<Candidate>();
+            state.Reserves=state.Reserves.Where(c=>c!=null&&Eligible(c,MaxBytes)).Take(config.ReserveCount).ToList();
+            state.ExtraLeadMinutes=Math.Max(0,Math.Min(240-config.LeadMinutes,state.ExtraLeadMinutes));
             if(state.PreparedBatchId==state.BatchId&&state.Candidates.Count==3)state.PreparedCandidates=state.Candidates;
             steam=new SteamClient(config,data,cancellation);
             callSteam=workerCall??steam.Call;
+            // A worker delegate alone has no live session to refill from.
+            canRefill=()=>workerCall!=null?readinessCheck!=null:SteamSession.ClientRunning(config);
             // An injected worker is a complete offline boundary. Lifecycle tests inject
             // readiness separately; ordinary worker fixtures must never launch real Steam.
             if(readinessCheck!=null)checkSteamReadiness=readinessCheck;

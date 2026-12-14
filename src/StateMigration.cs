@@ -30,6 +30,8 @@ namespace DailyWallpaperPicker
                     ? MessageSeverity.Error : MessageSeverity.Routine;
                 state.SchemaVersion = CurrentVersion;
             }
+            foreach(var card in state.Candidates.Concat(state.PreparedCandidates))
+                if(!card.Ready&&card.Stage==DownloadStage.Failed&&card.Status=="壁纸未通过安全检查")card.SafetyBlocked=true;
             return state;
         }
     }

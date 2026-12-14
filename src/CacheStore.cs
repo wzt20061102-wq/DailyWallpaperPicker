@@ -95,7 +95,7 @@ namespace DailyWallpaperPicker
             string stage=Path.Combine(root,id+"-"+Guid.NewGuid().ToString("N")+".staging");
             NoLinkedAncestors(src);
             var srcFiles=Files(src);
-            if(srcFiles.Count==0||srcFiles.Sum(f=>new FileInfo(f).Length)>maxBytes)throw new IOException("壁纸为空或超过 300 MB。");
+            if(srcFiles.Count==0||srcFiles.Sum(f=>new FileInfo(f).Length)>maxBytes)throw new IOException("壁纸为空或超过单张大小上限。");
             try
             {
                 CopyTree(src,stage);

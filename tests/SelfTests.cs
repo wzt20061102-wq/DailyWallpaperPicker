@@ -38,13 +38,13 @@ namespace DailyWallpaperPicker
             var results = new List<TestResult>();
             DateTime started = DateTime.UtcNow;
 
-            Check(results, "schedule_22_49_before_prepare", delegate
+            Check(results, "schedule_21_59_before_prepare", delegate
             {
-                return ScheduleCase(new DateTime(2026, 10, 22, 14, 49, 0, DateTimeKind.Utc), "2026-10-21", "2026-10-21", "2026-10-22 22:49:00");
+                return ScheduleCase(new DateTime(2026, 10, 22, 13, 59, 0, DateTimeKind.Utc), "2026-10-21", "2026-10-21", "2026-10-22 21:59:00");
             });
-            Check(results, "schedule_22_50_prepare_only", delegate
+            Check(results, "schedule_22_00_prepare_only", delegate
             {
-                return ScheduleCase(new DateTime(2026, 10, 22, 14, 50, 0, DateTimeKind.Utc), "2026-10-21", "2026-10-22", "2026-10-22 22:50:00");
+                return ScheduleCase(new DateTime(2026, 10, 22, 14, 0, 0, DateTimeKind.Utc), "2026-10-21", "2026-10-22", "2026-10-22 22:00:00");
             });
             Check(results, "schedule_22_59_not_yet_due", delegate
             {
@@ -280,6 +280,10 @@ namespace DailyWallpaperPicker
             CoverRecoveryRegressionTests(results, fixtureRoot);
             SteamSessionRegressionTests(results, fixtureRoot);
             SteamPreparationRegressionTests(results, fixtureRoot);
+            RunVisualRankingTests(results, fixtureRoot);
+            AddPickerUiTests(results);
+            LibraryTests(results, fixtureRoot);
+            RunReserveTests(results, fixtureRoot);
 
             Check(results, "readback_scene_package_equivalence_is_directory_and_type_scoped", delegate
             {

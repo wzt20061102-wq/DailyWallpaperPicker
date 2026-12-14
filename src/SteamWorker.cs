@@ -31,6 +31,7 @@ internal static class SteamWorker
         public string steamBin { get; set; }
         public uint appId { get; set; }
         public string pool { get; set; }
+        public long maxBytes { get; set; }
         public string[] ids { get; set; }
         public int limit { get; set; }
         public int? page { get; set; }
@@ -221,7 +222,12 @@ internal static class SteamWorker
         return WaitQuery(call, query, TimeSpan.FromSeconds(120));
     }
 
-    private static void VerifyDownloadMetadata(ulong id)
+    private sealed class WorkshopRejectedException : Exception
+    {
+        public WorkshopRejectedException(string message) : base(message) { }
+    }
+
+    private static void VerifyDownloadMetadata(ulong id, long maxBytes)
     {
         ulong query = Native.SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest(ugc, new[] { id }, 1);
         if (query == UInt64.MaxValue || query == 0) throw new InvalidOperationException("无法查询这张壁纸的工坊资料，已停止下载。");
@@ -234,18 +240,22 @@ internal static class SteamWorker
             if (completed.Cached != 0 || completed.Returned != 1 ||
                 !Native.SteamAPI_ISteamUGC_GetQueryUGCResult(ugc, query, 0, out details) ||
                 details.Id != id)
-                throw new InvalidOperationException("无法确认这张壁纸是有效的公开工坊项目，已停止下载。");
+                throw new WorkshopRejectedException("无法确认这张壁纸是有效的公开工坊项目，已停止下载。");
             if (details.Result != ResultOk)
                 throw new SteamResultException("Steam 无法获取这张壁纸的最新工坊资料，已停止下载", details.Result);
             if (details.CreatorApp != AppId || details.ConsumerApp != AppId ||
                 details.Visibility != 0 || details.Banned != 0 || details.TagsTruncated != 0)
-                throw new InvalidOperationException("无法确认这张壁纸是有效的公开工坊项目，已停止下载。");
+                throw new WorkshopRejectedException("无法确认这张壁纸是有效的公开工坊项目，已停止下载。");
 
             var tags = new HashSet<string>(ReadTags(details), StringComparer.OrdinalIgnoreCase);
             bool scene = tags.Contains("Scene"), video = tags.Contains("Video");
             if (scene == video || !tags.Contains("Everyone") ||
                 tags.Overlaps(new[] { "Application", "Web", "Preset", "Mature", "Questionable" }))
-                throw new InvalidOperationException("这张壁纸的最新工坊分类未通过检查，已停止下载。");
+                throw new WorkshopRejectedException("这张壁纸的最新工坊分类未通过检查，已停止下载。");
+            ulong size = details.TotalFilesSize;
+            if (size == 0 && details.FileSize > 0) size = (ulong)details.FileSize;
+            if (size == 0 || size > (ulong)maxBytes)
+                throw new IOException("工坊未返回有效大小或壁纸已超过单张上限。");
         }
         finally { Native.SteamAPI_ISteamUGC_ReleaseQueryUGCRequest(ugc, query); }
     }
@@ -296,7 +306,7 @@ internal static class SteamWorker
         int? eResult = null;
         try
         {
-            VerifyDownloadMetadata(id);
+            VerifyDownloadMetadata(id, request.maxBytes > 0 ? Math.Min(300L * 1024 * 1024, request.maxBytes) : 300L * 1024 * 1024);
             if (!IsCurrentInstallation(Native.SteamAPI_ISteamUGC_GetItemState(ugc, id)))
             {
                 // false means ordinary priority; never pause the user's other Steam downloads.
@@ -326,7 +336,7 @@ internal static class SteamWorker
         {
             bool subscribedAfter = (Native.SteamAPI_ISteamUGC_GetItemState(ugc, id) & ItemSubscribed) != 0;
             Progress(progressPath, id, 0, 0, "failed");
-            return new { ok = false, error = ex.GetType().Name + ": " + ex.Message, eResult = NativeErrorResult(ex), id = request.id,
+            return new { ok = false, error = ex.GetType().Name + ": " + ex.Message, eResult = NativeErrorResult(ex), safetyBlocked = ex is WorkshopRejectedException, id = request.id,
                 installPath = (string)null, bytes = 0L, subscribedBefore = subscribedBefore, subscribedAfter = subscribedAfter, appId = AppId };
         }
     }

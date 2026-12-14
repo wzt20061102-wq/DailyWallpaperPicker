@@ -43,7 +43,7 @@ namespace DailyWallpaperPicker
                 lock(sync)
                 {
                     if(acting||disliking)throw new InvalidOperationException("正在处理壁纸，请稍后预览。");
-                    if(state.BatchId!=Schedule.Due(UtcNow))throw new IOException("候选已更新，请重新选择。");
+                    if(state.BatchId!=DueBatch())throw new IOException("候选已更新，请重新选择。");
                     var current=state.Candidates.FirstOrDefault(x=>x.Id==itemId&&x.Ready);
                     if(current==null)throw new IOException("这张壁纸尚未准备好。");
                     candidate=Json.Decode<Candidate>(Json.Encode(current));
@@ -116,7 +116,7 @@ namespace DailyWallpaperPicker
             lock(sync)
             {
                 string batch=state.BatchId;
-                if(acting||disliking||batch!=Schedule.Due(UtcNow))return Task.FromResult(0);
+                if(acting||disliking||batch!=DueBatch())return Task.FromResult(0);
                 foreach(string key in hoverWarmJobs.Keys.Where(x=>!x.StartsWith(batch+"|",StringComparison.Ordinal)).ToArray())hoverWarmJobs.Remove(key);
                 foreach(var candidate in state.Candidates.Where(x=>x.Ready&&(x.Tags??new string[0]).Contains("Video",StringComparer.OrdinalIgnoreCase)&&!(x.Tags??new string[0]).Contains("Scene",StringComparer.OrdinalIgnoreCase)))
                 {
@@ -130,7 +130,7 @@ namespace DailyWallpaperPicker
                             {
                                 lock(sync)
                                 {
-                                    if(state.BatchId!=batch||batch!=Schedule.Due(UtcNow)||acting)
+                                    if(state.BatchId!=batch||batch!=DueBatch()||acting)
                                     {
                                         hoverWarmJobs.Remove(key);
                                         return;
@@ -156,7 +156,7 @@ namespace DailyWallpaperPicker
         }
         bool HoverCandidateMatches(HoverPreviewLease lease)
         {
-            return lease.BatchId==state.BatchId&&lease.BatchId==Schedule.Due(UtcNow)&&state.Candidates.Any(x=>x.Id==lease.ItemId&&x.Ready&&SamePath(x.ProjectPath,lease.ProjectPath)&&SamePath(x.CachePath,lease.CachePath));
+            return lease.BatchId==state.BatchId&&lease.BatchId==DueBatch()&&state.Candidates.Any(x=>x.Id==lease.ItemId&&x.Ready&&SamePath(x.ProjectPath,lease.ProjectPath)&&SamePath(x.CachePath,lease.CachePath));
         }
         public bool IsHoverPreviewCurrent(HoverPreviewLease lease)
         {

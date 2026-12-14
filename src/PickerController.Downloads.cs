@@ -23,12 +23,15 @@ namespace DailyWallpaperPicker
             SteamPreparationWaitingException connectionWait=null;
             bool reconnect=false;
             bool safetyFailed=false;
-            foreach(var c in items)
+            Candidate[] work;
+            lock(sync)work=items.ToArray();
+            foreach(var c in work)
             {
                 if(!IsPreparationCurrent(batch,currentBatch))return;
                 lock(sync)
                 {
-                    if(!feedbackStore.Read().Allows(c))continue;
+                    var active=ForBatch(batch);
+                    if(active==null||!feedbackStore.Read().Allows(c)||!active.Any(x=>x.Id==c.Id))continue;
                 }
                 if(c.Ready&&File.Exists(c.ProjectPath))continue;
                 try
@@ -63,13 +66,14 @@ namespace DailyWallpaperPicker
                         Update(batch,c.Id,x=>
                         {
                             x.Ready=false;
+                            x.SafetyBlocked=false;
                             x.Stage=DownloadStage.Downloading;
                             x.Status="正在下载完整壁纸";
                             x.Error=null;
                         });
                         var reply=await CallPreparationSteamAsync(batch,currentBatch,"download",new
                         {
-                            id=c.Id
+                            id=c.Id,maxBytes=MaxBytes
                         },p=>Update(batch,c.Id,x=>
                         {
                             x.Downloaded=p.downloaded;
@@ -88,16 +92,7 @@ namespace DailyWallpaperPicker
                     }
                     else project=await VerifySafeCacheAsync(cached).ConfigureAwait(false);
                     if(!IsPreparationCurrent(batch,currentBatch))return;
-                    Update(batch,c.Id,x=>
-                    {
-                        x.ProjectPath=project;
-                        x.CachePath=Path.GetDirectoryName(project);
-                        x.Ready=true;
-                        x.Stage=DownloadStage.Ready;
-                        x.Status="已就绪";
-                        x.Error=null;
-                        x.Downloaded=x.Total;
-                    });
+                    Update(batch,c.Id,x=>SetReady(x,project));
                     LogSafely("READY batch="+batch+" id="+c.Id+" "+project);
                 }
                 catch(OperationCanceledException)
@@ -126,6 +121,7 @@ namespace DailyWallpaperPicker
                     {
                         x.Ready=false;
                         x.Stage=DownloadStage.Failed;
+                        x.SafetyBlocked=blocked;
                         x.Status=blocked?"壁纸未通过安全检查":"暂未下载完成";
                         x.Error=result.HasValue?SteamDownloadMessage(result.Value):Friendly(ex);
                     });
@@ -137,15 +133,16 @@ namespace DailyWallpaperPicker
             lock(sync)
             {
                 PromoteIfDue();
+                MeasureArrival(batch,false);
                 if(state.BatchId==batch)
                 {
-                    state.MessageSeverity=state.Candidates.All(x=>x.Ready)?MessageSeverity.Routine:MessageSeverity.Error;
+                    state.MessageSeverity=state.Candidates.All(x=>x.Ready)?MessageSeverity.Routine:safetyFailed?MessageSeverity.Error:MessageSeverity.Info;
                     state.Message=state.Candidates.All(x=>x.Ready)?"三张都已准备好。选一张喜欢的，或保持现在。":
                         safetyFailed?"部分壁纸未通过安全检查。":"部分壁纸仍在等待下载，可先选已就绪的壁纸。";
                 }
                 Save();
             }
-            if(items.All(x=>x.Ready))
+            if(work.All(x=>x.Ready))
             {
                 try
                 {

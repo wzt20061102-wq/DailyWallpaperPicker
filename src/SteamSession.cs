@@ -244,6 +244,12 @@ namespace DailyWallpaperPicker
             catch (Exception) { }
         }
 
+        internal static bool ClientRunning(PickerConfig config)
+        {
+            string exe=ResolveInstalledSteam(config);
+            return !String.IsNullOrEmpty(exe)&&InspectProcesses(exe)==SteamProcessState.Running;
+        }
+
         static SteamProcessState InspectProcesses(string executable)
         {
             int session;

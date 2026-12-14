@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -16,8 +17,8 @@ using System.Windows.Threading;
 namespace DailyWallpaperPicker
 {
     /// <summary>
-    /// Owns the three preloaded media players and their cache leases. Only the hovered
-    /// card may play; hiding, changing candidates or disposing releases every player.
+    /// One on-demand decoder. A short pause lets the user return to the same card
+    /// without seeking again. Switching cards immediately releases the old lease.
     /// </summary>
     internal sealed class HoverPreviewManager : IDisposable
     {
@@ -50,6 +51,8 @@ namespace DailyWallpaperPicker
         private readonly DispatcherTimer _hoverWatch;
         private int _preparedGeneration;
         private bool _suppressPreparation;
+        internal const int HoverDelayMilliseconds = 160;
+        internal const int IdleSeconds = 8;
 
         private sealed class PreparedVideo
         {
@@ -67,6 +70,7 @@ namespace DailyWallpaperPicker
             public double PausedPosition;
             public DateTime OpenDeadline;
             public DateTime AuditDue;
+            public DateTime ReleaseDue = DateTime.MaxValue;
             public bool PauseAuditPending;
             public int PauseRetries;
             public Stopwatch PlayClock;
@@ -84,7 +88,9 @@ namespace DailyWallpaperPicker
 
         private string PreparationKey(CardView card)
         {
-            return (_controller.State == null ? "" : _controller.State.BatchId) + "|" + card.ItemId + "|" + card.ProjectPath;
+            // The controller checks the lease batch separately. Avoid cloning the full
+            // history, favourites and prepared state on each playback timer tick.
+            return card.ItemId + "|" + card.ProjectPath;
         }
 
         private bool IsPreparedCurrent(PreparedVideo prepared)
@@ -103,17 +109,16 @@ namespace DailyWallpaperPicker
 
         public void PrepareHoverPreviews()
         {
-            if (_suppressPreparation || !CanPrepareHover()) return;
-            // At most the three visible cards are prepared. Preparing uses Pause from the
-            // outset, never Play followed by Pause, so non-hovered media does not advance.
+            if (_suppressPreparation || !CanPrepareHover() || _hoverCard != null) return;
+            // Readiness may have changed since the pointer entered a disabled cover.
             foreach (CardView card in _cards)
-                if (card != null && card.CanPrepare && card.IsKnownVideoOnly && !_preparedVideos.ContainsKey(card)
-                    && !_preparationFailures.Contains(PreparationKey(card))) PrepareVideo(card);
+                if (card != null && card.CanHover && (card.IsKnownVideoOnly || card.HasAnimatedCover)
+                    && !_preparationFailures.Contains(PreparationKey(card))) { BeginHover(card); return; }
         }
 
         private async void PrepareVideo(CardView card)
         {
-            if (!CanPrepareHover() || !card.CanPrepare || card.IsKnownSceneOnly || _preparedVideos.ContainsKey(card)) return;
+            if (!CanContinueHover(card) || card.IsKnownSceneOnly || _preparedVideos.Count != 0) return;
             var prepared = new PreparedVideo
             {
                 Card = card, ItemId = card.ItemId, Key = PreparationKey(card),
@@ -121,13 +126,15 @@ namespace DailyWallpaperPicker
             };
             _preparedVideos.Add(card, prepared);
             card.SetHoverState("preparing; static-cover");
-            HoverLog("prepare id=" + prepared.ItemId + " generation=" + prepared.Generation + " requestedState=Pause");
             AdjustHoverWatch();
             HoverPreviewLease pendingLease = null;
             try
             {
+                // Passing the pointer over several posters should not queue full-file verification.
+                await Task.Delay(HoverDelayMilliseconds);
+                if (!IsPreparedCurrent(prepared) || !CanContinueHover(card)) return;
                 pendingLease = await _controller.AcquireHoverPreviewAsync(prepared.ItemId);
-                if (!IsPreparedCurrent(prepared) || !_controller.IsHoverPreviewCurrent(pendingLease)) return;
+                if (!IsPreparedCurrent(prepared) || !CanContinueHover(card) || !_controller.IsHoverPreviewCurrent(pendingLease)) return;
                 if (!pendingLease.IsVideo)
                 {
                     bool hovered = Object.ReferenceEquals(_hoverCard, card) && CanContinueHover(card);
@@ -206,7 +213,7 @@ namespace DailyWallpaperPicker
             finally
             {
                 if (pendingLease != null) pendingLease.Dispose();
-                if (!IsPreparedCurrent(prepared)) ClosePreparedVideo(prepared, "preparation-no-longer-current");
+                if (prepared.Player == null || !IsPreparedCurrent(prepared)) ClosePreparedVideo(prepared, "preparation-no-longer-current");
             }
         }
 
@@ -216,6 +223,8 @@ namespace DailyWallpaperPicker
             _suppressPreparation = false;
             var clock = Stopwatch.StartNew();
             StopHover("another-card");
+            foreach (PreparedVideo previous in new List<PreparedVideo>(_preparedVideos.Values))
+                if (!Object.ReferenceEquals(previous.Card, card)) ClosePreparedVideo(previous, "another-card");
             if (card.IsKnownSceneOnly && card.HasAnimatedCover)
             {
                 _hoverCard = card;
@@ -239,6 +248,7 @@ namespace DailyWallpaperPicker
             PreparedVideo prepared;
             if (_preparedVideos.TryGetValue(card, out prepared))
             {
+                prepared.ReleaseDue = DateTime.MaxValue;
                 if (!IsPreparedCurrent(prepared))
                 {
                     ClosePreparedVideo(prepared, "stale-hover");
@@ -263,10 +273,6 @@ namespace DailyWallpaperPicker
                 || !CanContinueHover(prepared.Card) || prepared.Playing) return;
             try
             {
-                // Every other prepared element stays paused, including one whose MouseLeave
-                // is queued behind this MouseEnter. The explicit large preview is closed here.
-                foreach (PreparedVideo other in new List<PreparedVideo>(_preparedVideos.Values))
-                    if (!Object.ReferenceEquals(other, prepared) && other.Playing) PausePreparedVideo(other, "another-card");
                 _controller.HidePreview();
                 prepared.ResumePosition = prepared.Player.Position.TotalSeconds;
                 prepared.PlayClock = _hoverClock ?? Stopwatch.StartNew();
@@ -306,7 +312,9 @@ namespace DailyWallpaperPicker
 
         private void PausePreparedVideo(PreparedVideo prepared, string reason)
         {
-            if (prepared.Closed || prepared.Player == null) return;
+            if (prepared.Closed) return;
+            if (prepared.Player == null) { ClosePreparedVideo(prepared, "left-before-open"); return; }
+            prepared.ReleaseDue = DateTime.UtcNow.AddSeconds(IdleSeconds);
             bool wasPlaying = prepared.Playing;
             prepared.Playing = false;
             try
@@ -342,6 +350,7 @@ namespace DailyWallpaperPicker
             foreach (PreparedVideo prepared in new List<PreparedVideo>(_preparedVideos.Values))
             {
                 if (!IsPreparedCurrent(prepared)) { ClosePreparedVideo(prepared, "lease-or-candidate-expired"); continue; }
+                if (now >= prepared.ReleaseDue) { ClosePreparedVideo(prepared, "idle"); continue; }
                 if (prepared.Player == null) continue;
                 if (!prepared.Opened)
                 {
@@ -376,10 +385,6 @@ namespace DailyWallpaperPicker
                         double difference = Math.Abs(signedDifference);
                         bool stable = difference <= 0.12;
                         bool clockRebased = signedDifference < -0.12;
-                        HoverLog((prepared.PauseAuditPending ? "paused-audit" : "idle-audit") + " id=" + prepared.ItemId + " generation=" + prepared.Generation
-                            + " stable=" + stable + " position=" + position.ToString("0.000", CultureInfo.InvariantCulture)
-                            + " delta=" + difference.ToString("0.000", CultureInfo.InvariantCulture)
-                            + " clockRebased=" + clockRebased + " toleranceSeconds=0.120");
                         prepared.PausedPosition = position;
                         if (clockRebased)
                         {
@@ -465,8 +470,7 @@ namespace DailyWallpaperPicker
                     if (prepared.Lease != null) prepared.Lease.Dispose();
                 }
             }
-            HoverLog("prepared-close id=" + prepared.ItemId + " generation=" + prepared.Generation + " reason=" + reason
-                + " playerClosed=" + (prepared.Player != null) + " leaseReleased=" + (prepared.Lease != null));
+            if (prepared.Lease != null) HoverLog("prepared-close generation=" + prepared.Generation + " reason=" + reason);
             AdjustHoverWatch();
         }
 

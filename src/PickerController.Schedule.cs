@@ -24,7 +24,7 @@ namespace DailyWallpaperPicker
             {
                 state.Paused=value;
                 state.MessageSeverity=MessageSeverity.Info;
-                state.Message=value?"每日推荐已暂停；当前壁纸不会改变。":"每天 23:00 提醒，22:50 提前准备。";
+                state.Message=value?"每日推荐已暂停；当前壁纸不会改变。":"每天 "+ReminderText+" 提醒，已恢复提前准备。";
                 Save();
             }
             Notify();
@@ -35,7 +35,7 @@ namespace DailyWallpaperPicker
             {
                 if(state.Paused)return false;
                 PromoteIfDue();
-                string due=Schedule.Due(UtcNow);
+                string due=DueBatch();
                 if(state.BatchId!=due||state.PresentedBatch==due)return false;
                 string previous=state.PresentedBatch;
                 state.PresentedBatch=due;
@@ -52,9 +52,10 @@ namespace DailyWallpaperPicker
         public async Task TickAsync()
         {
             cancellation.ThrowIfCancellationRequested();
+            await CheckDeadlineAsync().ConfigureAwait(false);
             await RetryCleanupIfDue().ConfigureAwait(false);
             if(!await recommendationGate.WaitAsync(0,cancellation).ConfigureAwait(false))return;
-            string target=Schedule.Prepare(UtcNow);
+            string target=PreparationBatch();
             bool started=false;
             try
             {
@@ -63,22 +64,42 @@ namespace DailyWallpaperPicker
                     if(state.Paused)return;
                     PromoteIfDue();
                     if(preparing||acting||disliking||UtcNow<nextTry)return;
+                    preparingEpoch=settingsEpoch;
                     preparing=true;
+                    if(target!=state.BatchId)state.TimingBatch=target;
                     started=true;
                 }
                 nextTry=DateTime.MinValue;
                 var preferences=ReadPreferences(data);
                 var feedback=ReadFeedback(data);
-                string due=Schedule.Due(UtcNow);
-                bool repairCurrent;
-                lock(sync)repairCurrent=due!=target&&state.BatchId==due&&(state.Candidates.Count!=3||state.Candidates.Any(c=>!c.Ready||!File.Exists(c.ProjectPath)||!preferences.Allows(c)||!feedback.Allows(c)));
-                if(repairCurrent)await PrepareBatch(due,preferences,feedback,true).ConfigureAwait(false);
-                if(due!=target)await RecoverThumbnailsAsync(due,true).ConfigureAwait(false);
+                string due=DueBatch();
+                bool recoveringCover;
+                lock(sync)recoveringCover=(ForBatch(target)??new List<Candidate>()).Any(x=>
+                {
+                    DateTime retry;
+                    return !String.IsNullOrEmpty(x.PreviewUrl)&&!File.Exists(x.ThumbnailPath)&&
+                        (!thumbnailRetryAfter.TryGetValue(target+"|"+x.Id+"|"+x.PreviewUrl,out retry)||UtcNow>=retry);
+                });
                 await RecoverThumbnailsAsync(target,false).ConfigureAwait(false);
+                bool complete;
                 lock(sync)
                 {
                     var existing=ForBatch(target);
-                    if(existing!=null&&existing.Count==3&&existing.All(x=>x.Ready&&File.Exists(x.ProjectPath)&&preferences.Allows(x)&&feedback.Allows(x)))return;
+                    complete=existing!=null&&existing.Count==3&&existing.All(x=>x.Ready&&File.Exists(x.ProjectPath)&&x.FileSize<=MaxBytes&&preferences.Allows(x)&&feedback.Allows(x));
+                }
+                if(complete)
+                {
+                    // Do not spend the new batch's preparation window repairing yesterday.
+                    if(due!=target)
+                    {
+                        bool repairCurrent;
+                        lock(sync)repairCurrent=state.BatchId==due&&(state.Candidates.Count!=3||
+                            state.Candidates.Any(c=>!c.Ready||!File.Exists(c.ProjectPath)||!preferences.Allows(c)||!feedback.Allows(c)));
+                        if(repairCurrent)await PrepareBatch(due,preferences,feedback,true).ConfigureAwait(false);
+                        await RecoverThumbnailsAsync(due,true).ConfigureAwait(false);
+                    }
+                    if(!recoveringCover)await RefillReserveAsync(target,preferences,feedback).ConfigureAwait(false);
+                    return;
                 }
                 await PrepareBatch(target,preferences,feedback,false).ConfigureAwait(false);
             }
@@ -91,7 +112,7 @@ namespace DailyWallpaperPicker
             {
                 lock(sync)
                 {
-                    if(target==Schedule.Prepare(UtcNow)&&!state.Paused)
+                    if(target==PreparationBatch()&&!state.Paused)
                     {
                         bool changed=state.Message!=ex.Message||state.MessageSeverity!=MessageSeverity.Info;
                         state.MessageSeverity=MessageSeverity.Info;
@@ -111,7 +132,7 @@ namespace DailyWallpaperPicker
                 LogSafely("PREPARE ERROR "+ex);
                 lock(sync)
                 {
-                    if(target==Schedule.Prepare(UtcNow)&&!state.Paused)
+                    if(target==PreparationBatch()&&!state.Paused)
                     {
                         state.MessageSeverity=MessageSeverity.Error;
                         state.Message="准备暂未完成："+Friendly(ex)+"；当前壁纸保持不变。";
@@ -129,6 +150,7 @@ namespace DailyWallpaperPicker
                     {
                         lock(sync)
                         {
+                            if(preparingEpoch!=settingsEpoch)nextTry=DateTime.MinValue;
                             preparing=false;
                             if(!cancellation.IsCancellationRequested)PromoteIfDue();
                         }
@@ -149,7 +171,7 @@ namespace DailyWallpaperPicker
         }
         void PromoteIfDue()
         {
-            string due=Schedule.Due(UtcNow);
+            string due=DueBatch();
             bool changed=false;
             if(state.BatchId!=due)
             {
@@ -165,7 +187,7 @@ namespace DailyWallpaperPicker
                 state.Candidates=state.PreparedCandidates;
                 changed=true;
             }
-            if(state.PreparedBatchId!=null&&String.CompareOrdinal(state.PreparedBatchId,Schedule.Prepare(UtcNow))<0&&state.PreparedBatchId!=due)
+            if(state.PreparedBatchId!=null&&String.CompareOrdinal(state.PreparedBatchId,PreparationBatch())<0&&state.PreparedBatchId!=due)
             {
                 state.PreparedBatchId=null;
                 state.PreparedCandidates=new List<Candidate>();
@@ -187,14 +209,14 @@ namespace DailyWallpaperPicker
         bool IsPreparationCurrent(string batch,bool currentBatch=false)
         {
             cancellation.ThrowIfCancellationRequested();
-            lock(sync)return !state.Paused&&(currentBatch?batch==state.BatchId&&batch==Schedule.Due(UtcNow):batch==Schedule.Prepare(UtcNow));
+            lock(sync)return (!preparing||preparingEpoch==settingsEpoch)&&!state.Paused&&(currentBatch?batch==state.BatchId&&batch==DueBatch():batch==PreparationBatch());
         }
         void Update(string batch,string id,Action<Candidate> change)
         {
             lock(sync)
             {
-                if(cancellation.IsCancellationRequested)return;
-                if(batch!=Schedule.Due(UtcNow)&&batch!=Schedule.Prepare(UtcNow))return;
+                if(cancellation.IsCancellationRequested||(preparing&&preparingEpoch!=settingsEpoch))return;
+                if(batch!=DueBatch()&&batch!=PreparationBatch())return;
                 var list=ForBatch(batch);
                 if(list==null)return;
                 var c=list.Find(x=>x.Id==id);

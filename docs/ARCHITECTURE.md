@@ -11,8 +11,12 @@
 | `CardView`、`PickerStyles`、`TrayManager` | 卡片、异步封面加载、视觉样式、托盘资源 |
 | `CoverAnimation` | 有限额的静态图/GIF 解码、帧合成与静态封面选择；返回冻结像素，不保留源文件句柄 |
 | `AnimatedCoverPlayer` | 作者 GIF 封面的计时播放、移出后恢复封面及停止释放；不调用 Wallpaper Engine |
-| `HoverPreviewManager` | 统一 GIF/完整 Video 的悬停归属；视频预热、悬停暂停、播放器和缓存租约释放 |
+| `HoverPreviewManager` | 统一 GIF/完整 Video 的悬停归属；按需播放、悬停暂停、闲置释放和缓存租约管理 |
 | `PickerController` 及职责分文件 | 调度、候选准备、应用、预览、清理的协调 |
+| `PickerController.Settings`、`PreferencesWindow` | 本地设置、跨天提醒、根据上期就绪情况调整准备时间 |
+| `PickerController.Reserves` | 限量补充备用、到期独立复核和中性换图，防止迟到查询覆盖补位结果 |
+| `VisualRanking` | 在本机提取受限封面的统计特征，结合最近的选择、收藏和同组差异排序 |
+| `PickerController.Library`、`LibraryWindow` | 收藏、历史、通过作品编号重建自有缓存路径并复核 |
 | `FeedbackStore`、`RecommendationSelector` | 明确负反馈持久化与候选排序 |
 | `ThumbnailDownloader`、`PickerController.Thumbnails` | 有截止时间和容量上限的封面下载、内容校验、独立于完整壁纸的补图与退避 |
 | `HoverPreviewVerifier`、`HoverPreviewLease` | 校验缓存复用及预览期间的资源保护 |
@@ -30,6 +34,7 @@
 - 仅明确点击「使用这张」允许应用壁纸；下载、换候选和悬停不调用桌面切换。
 - Scene 仅在作者提供 GIF 封面时播放该封面；完整场景仍通过「预览」打开。Video 保留完整视频悬停路径，同一时间只播放一张卡片。
 - 封面异步加载绑定作品与加载代次；重载先结束该卡的悬停，过期结果和窗口关闭后的结果不得回写。移出、换批次、显式操作、隐藏及退出都停止悬停播放。
+- 换一张不记录负面偏好。仅可见且就绪的卡片记入展示历史。备用和收藏的缓存受清理保护，备用必须通过与正常候选相同的导入和安全检查。
 - 明确的不喜欢先持久化，再排队替换；跨日取消旧换卡任务不撤销已接受的反馈。
 - 异步结果绑定批次与作品 ID；新的反馈在候选提交前再次检查。
 - 锁只保护状态和短写入，避免在状态锁内等待网络或长任务。
