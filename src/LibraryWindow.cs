@@ -202,9 +202,10 @@ namespace DailyWallpaperPicker
                 {
                     _preview = true;
                     await Controller.PreviewLibraryAsync(id);
-                    SetMessage("预览已打开，关闭此窗口时将结束预览。", false);
+                    SetMessage("独立预览窗口已打开，关闭此窗口时将结束预览。", false);
                 }
             }
+            catch (WallpaperCompatibilityException ex) { SetMessage(ex.Message, true); }
             catch (WallpaperSafetyException) { SetMessage("安全检查未通过，已停止打开该壁纸。", true); }
             catch (OperationCanceledException) { SetMessage("操作已取消。", false); }
             catch (Exception) { SetMessage("未能完成操作，请检查本机缓存和 Wallpaper Engine。", true); }

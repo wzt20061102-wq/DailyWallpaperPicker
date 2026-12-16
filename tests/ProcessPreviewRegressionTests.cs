@@ -16,6 +16,7 @@ namespace DailyWallpaperPicker
     {
         private static void ProcessPreviewRegressionTests(List<TestResult> results, string fixtureRoot)
         {
+            PreviewDiagnosticsTests(results, fixtureRoot);
             Check(results, "process_timeout_includes_inherited_stdout_and_stderr", delegate { return PipeDeadlineCase(fixtureRoot, false); });
             Check(results, "process_cancellation_during_inherited_pipe_read_is_not_success", delegate { return PipeDeadlineCase(fixtureRoot, true); });
             Check(results, "process_normal_exit_preserves_output", delegate

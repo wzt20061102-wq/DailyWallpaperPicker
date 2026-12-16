@@ -36,6 +36,7 @@ namespace DailyWallpaperPicker
             var elapsed=Stopwatch.StartNew();
             await cleanupGate.WaitAsync(cancellation).ConfigureAwait(false);
             long gateWaitMs=elapsed.ElapsedMilliseconds;
+            bool changed=false;
             try
             {
                 Candidate candidate;
@@ -80,6 +81,8 @@ namespace DailyWallpaperPicker
                             Project=project,Media=media,Video=type=="video",Fingerprint=before
                         };
                     }
+                    // Engine updates don't change the cached wallpaper fingerprint.
+                    CheckCompatibility(entry.Project);
                     string after=HoverPreviewVerifier.Fingerprint(directory);
                     if(before!=after)
                     {
@@ -99,6 +102,12 @@ namespace DailyWallpaperPicker
                 LogHover("lease-acquired batch="+batch+" id="+itemId+" type="+(lease.IsVideo?"video":"scene")+" gateWaitMs="+gateWaitMs+" totalMs="+elapsed.ElapsedMilliseconds);
                 return lease;
             }
+            catch(WallpaperCompatibilityException ex)
+            {
+                RecordIncompatibility(itemId,ex);
+                changed=true;
+                throw;
+            }
             catch(Exception ex)
             {
                 LogHover("lease-failed id="+itemId+" gateWaitMs="+gateWaitMs+" totalMs="+elapsed.ElapsedMilliseconds+" "+ex.Message);
@@ -108,6 +117,7 @@ namespace DailyWallpaperPicker
             finally
             {
                 cleanupGate.Release();
+                if(changed)Notify();
             }
         }
         public Task WarmHoverPreviewsAsync()

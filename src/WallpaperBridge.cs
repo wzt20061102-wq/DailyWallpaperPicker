@@ -94,7 +94,9 @@ namespace DailyWallpaperPicker
                     var data=Json.Decode<Dictionary<string,object>>(text);
                     var user=Child(data,Environment.UserName);
                     if(user==null)user=data.Values.OfType<Dictionary<string,object>>().FirstOrDefault(v=>v.ContainsKey("general"));
-                    var monitor=Child(Child(Child(Child(user,"general"),"wallpaperconfig"),"selectedwallpapers"),"Monitor0");
+                    var selections=Child(Child(Child(user,"general"),"wallpaperconfig"),"selectedwallpapers");
+                    var monitor=Child(selections,"Monitor0");
+                    if(monitor==null&&selections!=null&&selections.Count==1)monitor=Child(selections,"Monitor1");
                     object value;
                     if(monitor==null||!monitor.TryGetValue("file",out value)||String.IsNullOrWhiteSpace(Convert.ToString(value)))return null;
                     return new ConfigSnapshot
@@ -183,6 +185,8 @@ namespace DailyWallpaperPicker
                 int exitCode=run.ExitCode;
                 if(!File.Exists(response))throw new IOException("实时壁纸读取没有返回结果。");
                 var result=Json.Read<LiveReply>(response);
+                if(result!=null&&!result.ok&&result.error=="getWallpaper did not return a valid current wallpaper path.")
+                    throw new IOException("Wallpaper Engine 没有返回正在播放的壁纸。请先在引擎里恢复播放，再重试。");
                 DateTime created;
                 if(result==null||!result.ok||exitCode!=0||result.exitCode!=0||result.source!="private-console-buffer"||String.IsNullOrWhiteSpace(result.path)||!Path.IsPathRooted(result.path)||!DateTime.TryParse(result.createdUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out created)||created.ToUniversalTime()<started)throw new IOException("实时壁纸读取失败："+(result==null?"无效结果":result.error??"结果不完整或已过期"));
                 string path=Path.GetFullPath(result.path);
@@ -193,7 +197,7 @@ namespace DailyWallpaperPicker
                     LastConfigWriteUtc=config==null?DateTime.MinValue:config.WriteUtc;
                     lastLiveReadUtc=DateTime.UtcNow;
                 }
-                log("getWallpaper LIVE private console: "+path);
+                log("getWallpaper LIVE private console: confirmed");
                 return new Readback
                 {
                     Path=path,Live=true,Config=config
@@ -303,6 +307,7 @@ namespace DailyWallpaperPicker
         public virtual async Task Apply(string project)
         {
             lifetime.ThrowIfCancellationRequested();
+            WallpaperCompatibility.EnsureSupported(project,exe);
             if(System.Windows.Forms.Screen.AllScreens.Length!=1)throw new IOException("当前版本仅在单屏时切换；检测到多屏，已保持原壁纸。");
             Readback old=await ReadCurrent().ConfigureAwait(false);
             bool canRestore=Trustworthy(old);
@@ -318,12 +323,15 @@ namespace DailyWallpaperPicker
             try
             {
                 lifetime.ThrowIfCancellationRequested();
+                var diagnostics=PreviewDiagnostics.ForProject(exe,project);
                 var r=await Processes.Run(exe,"-control openWallpaper -file "+Processes.Quote(project)+" -monitor 0",Path.GetDirectoryName(exe),30,lifetime).ConfigureAwait(false);
+                diagnostics.ThrowIfFailed();
                 if(r.ExitCode!=0)throw new IOException("Wallpaper Engine 未接受切换请求。");
                 for(int n=0;n<20;n++)
                 {
                     await Task.Delay(500,lifetime).ConfigureAwait(false);
                     var got=await ReadCurrent().ConfigureAwait(false);
+                    diagnostics.ThrowIfFailed();
                     if(FreshMatch(got,project,start,old.Config))
                     {
                         RememberConfirmed(got,project,start,old.Config);
@@ -377,11 +385,17 @@ namespace DailyWallpaperPicker
                 {
                     log("RESTORE not verified: "+ex.Message);
                 }
-                if(restored)throw new IOException("切换未通过核验；已恢复原壁纸并重新核验。",failure);
-                if(!restoreRequested)throw new IOException("切换未通过核验；原壁纸未能安全恢复，请检查桌面。",failure);
-                throw new IOException("切换未通过核验；已请求恢复原壁纸，但无法确认恢复结果，请检查桌面。",failure);
+                if(restored)throw SwitchFailure(failure,"已恢复原壁纸并重新核验。");
+                if(!restoreRequested)throw SwitchFailure(failure,"原壁纸未能安全恢复，请检查桌面。");
+                throw SwitchFailure(failure,"已请求恢复原壁纸，但无法确认恢复结果，请检查桌面。");
             }
-            throw new IOException("切换未通过核验；原壁纸只有未验证的保存记录，无法安全自动恢复，请检查桌面。",failure);
+            throw SwitchFailure(failure,"原壁纸只有未验证的保存记录，无法安全自动恢复，请检查桌面。");
+        }
+        static IOException SwitchFailure(Exception failure,string recovery)
+        {
+            if(failure is WallpaperCompatibilityException)
+                return new WallpaperCompatibilityException(failure.Message+recovery,failure);
+            return new IOException("切换未通过核验。"+recovery,failure);
         }
         bool PreviewActive(int generation)
         {
@@ -480,7 +494,10 @@ namespace DailyWallpaperPicker
                     EndPreview(generation,title);
                     return;
                 }
-                await Task.Run(()=>CacheStore.Verify(Path.GetDirectoryName(project))).ConfigureAwait(false);
+                await Task.Run(()=>{
+                    CacheStore.Verify(Path.GetDirectoryName(project));
+                    WallpaperCompatibility.EnsureSupported(project,exe);
+                }).ConfigureAwait(false);
                 if(!PreviewActive(generation))
                 {
                     EndPreview(generation,title);
@@ -499,6 +516,7 @@ namespace DailyWallpaperPicker
                     EndPreview(generation,title);
                     return;
                 }
+                var diagnostics=PreviewDiagnostics.ForProject(exe,project);
                 var r=await Processes.Run(exe,"-control openWallpaper -file "+Processes.Quote(project)+" -playInWindow "+Processes.Quote(title)+" -width 800 -height 450 -properties "+props,Path.GetDirectoryName(exe),30,lifetime).ConfigureAwait(false);
                 // The IPC launcher may exit before the preview window exists. A cancelled
                 // request still waits for its own title so Hide cannot leave a late window open.
@@ -508,8 +526,10 @@ namespace DailyWallpaperPicker
                     EndPreview(generation,title);
                     return;
                 }
+                diagnostics.ThrowIfFailed();
                 // Scope the documented property command to this pop-out only; never mute the desktop.
                 var muted=await Processes.Run(exe,"-control applyProperties -location "+Processes.Quote(title)+" -properties "+props,Path.GetDirectoryName(exe),20,lifetime).ConfigureAwait(false);
+                diagnostics.ThrowIfFailed();
                 if(muted.ExitCode!=0)throw new IOException("独立预览静音设置失败，已关闭预览。");
                 if(!PreviewActive(generation))
                 {
@@ -527,6 +547,7 @@ namespace DailyWallpaperPicker
                     EndPreview(generation,title);
                     return;
                 }
+                diagnostics.ThrowIfFailed();
                 var now=await ReadCurrent().ConfigureAwait(false);
                 if(!PreviewActive(generation))
                 {
@@ -543,7 +564,8 @@ namespace DailyWallpaperPicker
                     EndPreview(generation,title);
                     return;
                 }
-                log("PREVIEW window verified; "+(configUnchanged?"saved config unchanged; ":"")+(bothLive?"live desktop unchanged: ":"live readback unavailable; saved path: ")+old.Path);
+                diagnostics.ThrowIfFailed();
+                log("PREVIEW window verified; "+(configUnchanged?"saved config unchanged; ":"")+"live desktop unchanged; rendering not verified");
             }
             catch
             {

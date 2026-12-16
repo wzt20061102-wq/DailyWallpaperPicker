@@ -56,7 +56,7 @@ namespace DailyWallpaperPicker
                     else if(!library)
                     {
                         state.MessageSeverity=MessageSeverity.Routine;
-                        state.Message="独立预览已打开；桌面保持不变。";
+                        state.Message="独立预览窗口已打开。";
                         Save();
                     }
                 }
@@ -64,12 +64,13 @@ namespace DailyWallpaperPicker
             catch(OperationCanceledException) { throw; }
             catch(Exception ex)
             {
+                if(ex is WallpaperCompatibilityException)RecordIncompatibility(c.Id,(WallpaperCompatibilityException)ex);
                 lock(sync)
                 {
                     if(!library&&batch==state.BatchId)
                     {
                         state.MessageSeverity=MessageSeverity.Error;
-                        state.Message="预览未打开："+Friendly(ex);
+                        state.Message=(ex is WallpaperCompatibilityException?"预览失败：":"预览未打开：")+Friendly(ex);
                         try
                         {
                             Save();
@@ -134,6 +135,7 @@ namespace DailyWallpaperPicker
             }
             catch(Exception ex)
             {
+                if(ex is WallpaperCompatibilityException)RecordIncompatibility(c.Id,(WallpaperCompatibilityException)ex);
                 lock(sync)
                 {
                     if(!library&&state.BatchId==batch)
@@ -246,6 +248,7 @@ namespace DailyWallpaperPicker
                 if(!SamePath(candidate.ProjectPath,Path.Combine(directory,"project.json")))throw new IOException("壁纸项目文件与缓存不一致。");
                 return await VerifySafeCacheAsync(directory).ConfigureAwait(false);
             }
+            catch(WallpaperCompatibilityException) { throw; }
             catch(IOException ex)
             {
                 Update(batch,candidate.Id,c=>

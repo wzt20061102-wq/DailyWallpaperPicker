@@ -121,6 +121,7 @@ namespace DailyWallpaperPicker
             state.Reserves=state.Reserves.Where(c=>c!=null&&Eligible(c,MaxBytes)).Take(config.ReserveCount).ToList();
             state.ExtraLeadMinutes=Math.Max(0,Math.Min(240-config.LeadMinutes,state.ExtraLeadMinutes));
             if(state.PreparedBatchId==state.BatchId&&state.Candidates.Count==3)state.PreparedCandidates=state.Candidates;
+            CheckSavedCompatibility();
             steam=new SteamClient(config,data,cancellation);
             callSteam=workerCall??steam.Call;
             // A worker delegate alone has no live session to refill from.

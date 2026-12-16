@@ -85,7 +85,7 @@ namespace DailyWallpaperPicker
                 lock(sync)
                 {
                     var existing=ForBatch(target);
-                    complete=existing!=null&&existing.Count==3&&existing.All(x=>x.Ready&&File.Exists(x.ProjectPath)&&x.FileSize<=MaxBytes&&preferences.Allows(x)&&feedback.Allows(x));
+                    complete=existing!=null&&existing.Count==3&&existing.All(x=>DownloadSettled(x)&&x.FileSize<=MaxBytes&&preferences.Allows(x)&&feedback.Allows(x));
                 }
                 if(complete)
                 {
@@ -94,7 +94,7 @@ namespace DailyWallpaperPicker
                     {
                         bool repairCurrent;
                         lock(sync)repairCurrent=state.BatchId==due&&(state.Candidates.Count!=3||
-                            state.Candidates.Any(c=>!c.Ready||!File.Exists(c.ProjectPath)||!preferences.Allows(c)||!feedback.Allows(c)));
+                            state.Candidates.Any(c=>!DownloadSettled(c)||!preferences.Allows(c)||!feedback.Allows(c)));
                         if(repairCurrent)await PrepareBatch(due,preferences,feedback,true).ConfigureAwait(false);
                         await RecoverThumbnailsAsync(due,true).ConfigureAwait(false);
                     }
@@ -165,7 +165,11 @@ namespace DailyWallpaperPicker
         }
         public async Task RetryAsync()
         {
-            nextTry=DateTime.MinValue;
+            lock(sync)
+            {
+                incompatibleItems.Clear();
+                nextTry=DateTime.MinValue;
+            }
             ResetThumbnailRetry();
             await TickAsync();
         }
@@ -195,6 +199,11 @@ namespace DailyWallpaperPicker
             }
             if(changed)
             {
+                if(state.Candidates.Any(c=>c.Stage==DownloadStage.Incompatible))
+                {
+                    state.MessageSeverity=MessageSeverity.Info;
+                    state.Message=CompatibilityNotice;
+                }
                 cleanupPending=true;
                 nextCleanupTry=UtcNow;
                 Save();

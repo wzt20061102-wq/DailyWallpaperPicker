@@ -18,7 +18,8 @@ namespace DailyWallpaperPicker
 
         bool IsFresh(Candidate c,string oldest)
         {
-            return !state.Candidates.Concat(state.PreparedCandidates).Concat(state.Reserves).Any(x=>x.Id==c.Id)
+            return !incompatibleItems.Contains(c.Id)
+                &&!state.Candidates.Concat(state.PreparedCandidates).Concat(state.Reserves).Any(x=>x.Id==c.Id)
                 &&!state.Choices.Any(x=>x.Id==c.Id)&&!state.Favorites.Any(x=>x.Id==c.Id)
                 &&!state.Seen.Any(x=>x.Id==c.Id&&String.CompareOrdinal(x.Date,oldest)>=0);
         }
@@ -53,10 +54,16 @@ namespace DailyWallpaperPicker
                 c.Total=c.FileSize;
                 await PrepareCoverAsync(c,batch,false).ConfigureAwait(false);
                 if(!IsPreparationCurrent(batch))return;
-                var reply=await CallPreparationSteamAsync(batch,false,"download",new {id=c.Id,maxBytes=MaxBytes},null).ConfigureAwait(false);
-                ValidateDownloadReply(reply,c.Id);
-                if(!IsPreparationCurrent(batch))return;
-                string project=await ImportCacheAsync(reply.installPath,c.Id).ConfigureAwait(false);
+                string project;
+                string cached=OwnedCachePath(c.Id,Path.Combine(cache,c.Id));
+                if(Directory.Exists(cached))project=await VerifySafeCacheAsync(cached).ConfigureAwait(false);
+                else
+                {
+                    var reply=await CallPreparationSteamAsync(batch,false,"download",new {id=c.Id,maxBytes=MaxBytes},null).ConfigureAwait(false);
+                    ValidateDownloadReply(reply,c.Id);
+                    if(!IsPreparationCurrent(batch))return;
+                    project=await ImportCacheAsync(reply.installPath,c.Id).ConfigureAwait(false);
+                }
                 lock(sync)
                 {
                     if(!IsPreparationCurrent(batch)||state.Reserves.Count>=config.ReserveCount||!feedbackStore.Read().Allows(c)||
@@ -69,6 +76,10 @@ namespace DailyWallpaperPicker
                 }
             }
             catch(OperationCanceledException) { throw; }
+            catch(WallpaperCompatibilityException ex)
+            {
+                if(reserveImport!=null)RecordIncompatibility(reserveImport,ex);
+            }
             catch(Exception ex) { LogSafely("RESERVE deferred "+ex.GetType().Name); }
             finally { lock(sync)reserveImport=null; }
         }
@@ -85,6 +96,13 @@ namespace DailyWallpaperPicker
             c.Downloaded=c.Total;
         }
 
+        // Let an explicit retry recheck the local copy before replacing the card.
+        bool NeedsReserve(Candidate c)
+        {
+            if(c.Stage==DownloadStage.Incompatible)return incompatibleItems.Contains(c.Id);
+            return !c.Ready||!File.Exists(c.ProjectPath);
+        }
+
         // Called independently of the query gate. A long Steam request must not
         // prevent a local, verified replacement at the reminder deadline.
         async Task CheckDeadlineAsync()
@@ -97,7 +115,7 @@ namespace DailyWallpaperPicker
                 batch=Schedule.ForTime(UtcNow,config.ReminderTime,5);
                 if(batch!=PreparationBatch())return;
                 var items=ForBatch(batch);
-                if(items!=null&&items.Count==3&&items.All(c=>c.Ready&&File.Exists(c.ProjectPath)))return;
+                if(items!=null&&items.Count==3&&!items.Any(NeedsReserve))return;
             }
             if(!await reserveGate.WaitAsync(0,cancellation).ConfigureAwait(false))return;
             try { await UseReservesAsync(batch,null).ConfigureAwait(false); }
@@ -125,7 +143,7 @@ namespace DailyWallpaperPicker
                 {
                     if(state.Paused||acting||(!manual&&disliking)||epoch!=settingsEpoch)return changed;
                     var missing=ForBatch(batch);
-                    if(!manual&&missing!=null&&missing.Count==3&&missing.All(x=>x.Ready&&File.Exists(x.ProjectPath)))return changed;
+                    if(!manual&&missing!=null&&missing.Count==3&&!missing.Any(NeedsReserve))return changed;
                     if(!Eligible(c,MaxBytes)||!filters.Allows(c)||!feedbackStore.Read().Allows(c))
                     {
                         state.Reserves.Remove(c);
@@ -140,6 +158,11 @@ namespace DailyWallpaperPicker
                     project=await VerifySafeCacheAsync(expected).ConfigureAwait(false);
                 }
                 catch(OperationCanceledException) { throw; }
+                catch(WallpaperCompatibilityException ex)
+                {
+                    RecordIncompatibility(c.Id,ex);
+                    continue;
+                }
                 catch(Exception ex)
                 {
                     lock(sync)
@@ -163,7 +186,7 @@ namespace DailyWallpaperPicker
                         state.PreparedCandidates=items=new List<Candidate>();
                     }
                     if(!feedbackStore.Read().Allows(c)||state.Candidates.Concat(state.PreparedCandidates).Any(x=>x.Id==c.Id))continue;
-                    var replace=items.FirstOrDefault(x=>manual?x.Id==replaceId:!x.Ready||!File.Exists(x.ProjectPath));
+                    var replace=items.FirstOrDefault(x=>manual?x.Id==replaceId:NeedsReserve(x));
                     if(replace==null&&(manual||items.Count>=3))return changed;
                     string pool=replace!=null?replace.Pool:new[]{"popular","newest","classic"}.First(x=>!items.Any(y=>y.Pool==x));
                     c.Pool=pool;

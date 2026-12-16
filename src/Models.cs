@@ -16,7 +16,7 @@ namespace DailyWallpaperPicker
     }
     public enum DownloadStage
     {
-        Pending, Downloading, Verifying, Ready, Failed
+        Pending, Downloading, Verifying, Ready, Failed, Incompatible
     }
     public class Candidate
     {

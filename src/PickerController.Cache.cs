@@ -70,8 +70,9 @@ namespace DailyWallpaperPicker
                     if(CacheIsInUse(owned))throw new IOException("缓存正在预览，稍后重试下载。");
                     hoverVerified.Remove(owned);
                 }
-                return await Task.Run(()=>CacheStore.Import(source,cache,id,(long)config.MaxSizeMB*1024*1024,
-                    directory=>wallpaperSafety.ScanAsync(directory,cancellation).GetAwaiter().GetResult()),cancellation).ConfigureAwait(false);
+                // Publish the scanned, verified cache first. An engine update can then reuse it.
+                return await Task.Run(()=>CheckCompatibility(CacheStore.Import(source,cache,id,(long)config.MaxSizeMB*1024*1024,
+                    directory=>wallpaperSafety.ScanAsync(directory,cancellation).GetAwaiter().GetResult())),cancellation).ConfigureAwait(false);
             }
             finally
             {
@@ -83,7 +84,8 @@ namespace DailyWallpaperPicker
             await cleanupGate.WaitAsync(cancellation).ConfigureAwait(false);
             try
             {
-                return await Task.Run(()=>wallpaperSafety.VerifyCacheAsync(directory,cancellation),cancellation).ConfigureAwait(false);
+                return await Task.Run(async()=>CheckCompatibility(
+                    await wallpaperSafety.VerifyCacheAsync(directory,cancellation).ConfigureAwait(false)),cancellation).ConfigureAwait(false);
             }
             finally
             {

@@ -31,9 +31,8 @@ namespace DailyWallpaperPicker
                 lock(sync)
                 {
                     var active=ForBatch(batch);
-                    if(active==null||!feedbackStore.Read().Allows(c)||!active.Any(x=>x.Id==c.Id))continue;
+                    if(active==null||!feedbackStore.Read().Allows(c)||!active.Any(x=>x.Id==c.Id)||DownloadSettled(c))continue;
                 }
-                if(c.Ready&&File.Exists(c.ProjectPath))continue;
                 try
                 {
                     await Thumbnail(c,batch,currentBatch).ConfigureAwait(false);
@@ -110,6 +109,11 @@ namespace DailyWallpaperPicker
                     connectionWait=ex;
                 }
                 catch(PreparationSupersededException) { throw; }
+                catch(WallpaperCompatibilityException ex)
+                {
+                    RecordIncompatibility(c.Id,ex);
+                    Notify();
+                }
                 catch(Exception ex)
                 {
                     var steamError=ex as SteamWorkerException;
@@ -138,7 +142,9 @@ namespace DailyWallpaperPicker
                 {
                     state.MessageSeverity=state.Candidates.All(x=>x.Ready)?MessageSeverity.Routine:safetyFailed?MessageSeverity.Error:MessageSeverity.Info;
                     state.Message=state.Candidates.All(x=>x.Ready)?"三张都已准备好。选一张喜欢的，或保持现在。":
-                        safetyFailed?"部分壁纸未通过安全检查。":"部分壁纸仍在等待下载，可先选已就绪的壁纸。";
+                        safetyFailed?"部分壁纸未通过安全检查。":
+                        state.Candidates.Any(c=>c.Stage==DownloadStage.Incompatible)?CompatibilityNotice:
+                        "部分壁纸仍在等待下载，可先选已就绪的壁纸。";
                 }
                 Save();
             }
@@ -153,10 +159,13 @@ namespace DailyWallpaperPicker
                     DeferCleanup(ex);
                 }
             }
-            else
+            else lock(sync)
             {
-                DateTime retry=UtcNow.AddSeconds(reconnect?45:300);
-                if(nextTry==DateTime.MinValue||retry<nextTry)nextTry=retry;
+                if(work.Any(c=>!DownloadSettled(c)))
+                {
+                    DateTime retry=UtcNow.AddSeconds(reconnect?45:300);
+                    if(nextTry==DateTime.MinValue||retry<nextTry)nextTry=retry;
+                }
             }
             Notify();
         }

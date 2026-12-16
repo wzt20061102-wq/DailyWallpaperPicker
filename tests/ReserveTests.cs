@@ -10,8 +10,183 @@ namespace DailyWallpaperPicker
 {
     public static partial class SelfTests
     {
+        static string WriteScene25Fixture(string data)
+        {
+            string src=Path.Combine(data,"scene-source");
+            if(File.Exists(Path.Combine(src,"scene.pkg")))return src;
+            Directory.CreateDirectory(src);
+            Json.Write(Path.Combine(src,"project.json"),new {type="scene",file="scene.json"});
+            File.WriteAllBytes(Path.Combine(src,"scene.pkg"),System.Text.Encoding.ASCII.GetBytes("\b\0\0\0PKGV0025"));
+            return src;
+        }
+
+        static void SetFixtureEngine(string data,string version)
+        {
+            Json.Write(Path.Combine(data,"we","version.json"),new {version,success=true});
+        }
+
+        static Candidate ImportScene25Fixture(string data,string id)
+        {
+            var card=SteamPreparationCards(null,true)[0];
+            card.Id=id;
+            card.ProjectPath=CacheStore.Import(WriteScene25Fixture(data),Path.Combine(data,"cache"),id,1024);
+            card.CachePath=Path.GetDirectoryName(card.ProjectPath);
+            return card;
+        }
+
+        sealed class PreviewVersionFixture : WallpaperBridge
+        {
+            public int Calls;
+            internal PreviewVersionFixture():base("forbidden.exe",s=>{}) { }
+            public override Task Preview(string project)
+            {
+                if(++Calls==1)return Task.FromResult(0);
+                throw new WallpaperCompatibilityException("fixture version mismatch");
+            }
+        }
+
+        static void RunControllerCompatibilityTests(List<TestResult> results,string fixtureRoot)
+        {
+            Check(results,"compatibility_download_checks_safety_and_reuses_verified_copy_after_update",delegate
+            {
+                string data=Path.Combine(fixtureRoot,"compat-download");
+                DateTime now=SteamPreparationTime(15,10,0);
+                string src=WriteScene25Fixture(data);
+                string config=Path.Combine(data,"config.json");
+                Json.Write(config,new PickerConfig {WallpaperExe=Path.Combine(data,"we","offline.exe"),ReserveCount=0});
+                SetFixtureEngine(data,"2.8.52");
+                var state=new AppState {BatchId=Schedule.Due(now),SeedImported=true,Candidates=SteamPreparationCards(null,false)};
+                string video=Path.Combine(data,"video");
+                WriteSafetyFixture(video);
+                foreach(var c in state.Candidates.Skip(1))CacheStore.Import(video,Path.Combine(data,"cache"),c.Id,1024);
+                Json.Write(Path.Combine(data,"state.json"),state);
+                int downloads=0,scans=0;
+                var bridge=new SteamPreparationBridge();
+                var ctl=new PickerController(data,()=>now,(v,i,p)=>
+                {
+                    downloads++;
+                    return Task.FromResult(new WorkerReply {ok=true,id="981001",installPath=src,appId=431960,subscribedBefore=false,subscribedAfter=false});
+                },CancellationToken.None,bridge,null,(path,token)=>{scans++;return Task.FromResult(0);});
+                ctl.TickAsync().GetAwaiter().GetResult();
+                var item=ctl.State.Candidates.First();
+                Require(!item.Ready&&!item.SafetyBlocked&&item.Stage==DownloadStage.Incompatible&&scans==3,"Version check bypassed scanning or reported a threat.");
+                Require(!CardView.IsReady(item)&&CardView.StatusText(item).Contains("更新")&&ctl.State.Message.Contains("不兼容"),"Missing version-specific guidance.");
+                Require(ctl.State.Candidates.Skip(1).All(c=>c.Ready)&&CacheStore.Verify(item.CachePath)==item.ProjectPath,"Other cards or the verified scene were lost.");
+                now=now.AddMinutes(12);
+                ctl.TickAsync().GetAwaiter().GetResult();
+                Require(downloads==1&&scans==3&&ctl.State.Candidates[0].Stage==DownloadStage.Incompatible,"Scheduled retry repeated an incompatible download or scan.");
+                SetFixtureEngine(data,"2.9.23");
+                ctl.RetryAsync().GetAwaiter().GetResult();
+                Require(downloads==1&&scans==4&&ctl.State.Candidates.All(CardView.IsReady),"Manual retry did not safely reuse cached files after updating.");
+                Require(!Directory.Exists(Path.Combine(data,"quarantine"))&&bridge.ApplyCalls==0&&bridge.PreviewCalls==0,"Compatibility failure triggered repair or desktop actions.");
+                return new {downloads,scans,ready=3};
+            });
+            Check(results,"compatibility_startup_revokes_ready_and_drops_incompatible_reserves",delegate
+            {
+                using(var f=new SteamPreparationFixture(fixtureRoot,"compat-restart",SteamPreparationTime(15,10,0),(s,p)=>
+                {
+                    string data=Path.GetDirectoryName(Path.GetDirectoryName(p));
+                    SetFixtureEngine(data,"2.8.52");
+                    s.Candidates=SteamPreparationCards(p,true);
+                    s.Candidates[0]=ImportScene25Fixture(data,"981001");
+                    s.PreparedBatchId="2026-10-29";
+                    s.PreparedCandidates.Add(ImportScene25Fixture(data,"991001"));
+                    s.Reserves.Add(ImportScene25Fixture(data,"992001"));
+                    var spare=SteamPreparationCards(p,true)[0];
+                    spare.Id="993001";
+                    spare.ProjectPath=CacheStore.Import(Path.GetDirectoryName(p),Path.Combine(data,"cache"),spare.Id,1024);
+                    spare.CachePath=Path.GetDirectoryName(spare.ProjectPath);
+                    s.Reserves.Add(spare);
+                }))
+                {
+                    var state=Json.Read<AppState>(Path.Combine(f.Controller.DataDirectory,"state.json"));
+                    Require(state.Candidates[0].Stage==DownloadStage.Incompatible&&!state.PreparedCandidates[0].Ready&&state.Reserves.Single().Id=="993001","Restart kept incompatible cards available.");
+                    SetFixtureEngine(f.Controller.DataDirectory,"2.9.23");
+                    f.Controller.RetryAsync().GetAwaiter().GetResult();
+                    state=f.Controller.State;
+                    Require(state.Candidates[0].Ready&&state.Candidates[0].Id=="981001"&&state.Reserves.Count==1&&f.WorkerCalls==0,"Manual retry consumed a spare or contacted Steam.");
+                    f.AssertIsolated();
+                    return new {spares=state.Reserves.Count};
+                }
+            });
+            Check(results,"compatibility_reserve_refill_skips_known_mismatch_and_rechecks_before_swap",delegate
+            {
+                using(var f=new SteamPreparationFixture(fixtureRoot,"compat-refill",SteamPreparationTime(15,10,0),
+                    (s,p)=>s.Candidates=SteamPreparationCards(p,true)))
+                {
+                    string data=f.Controller.DataDirectory;
+                    string src=WriteScene25Fixture(data);
+                    SetFixtureEngine(data,"2.8.52");
+                    f.Online=true;
+                    f.WorkerBehavior=(verb,input,progress)=>
+                    {
+                        var spare=SteamPreparationCards(null,false)[0];
+                        spare.Id="998001";
+                        if(verb=="query")return Task.FromResult(new WorkerReply {ok=true,items=new List<Candidate>{spare}});
+                        return Task.FromResult(new WorkerReply {ok=true,id=spare.Id,installPath=src,appId=431960,subscribedBefore=false,subscribedAfter=false});
+                    };
+                    f.Now=f.Now.AddMinutes(2);
+                    f.Tick();
+                    f.Now=f.Now.AddMinutes(10);
+                    f.Tick();
+                    Require(f.QueryCalls==2&&f.DownloadCalls==1&&f.Controller.State.Reserves.Count==0,"Refill offered or downloaded the same unsupported package twice.");
+                    SetFixtureEngine(data,"2.9.23");
+                    f.Now=f.Now.AddMinutes(10);
+                    f.Controller.RetryAsync().GetAwaiter().GetResult();
+                    Require(f.DownloadCalls==1&&f.Controller.State.Reserves.Single().Id=="998001","Refill did not reuse the checked cache.");
+                    SetFixtureEngine(data,"2.8.52");
+                    f.Online=false;
+                    Rejected(()=>f.Controller.SwapAsync("981001").GetAwaiter().GetResult());
+                    Require(f.Controller.State.Reserves.Count==0&&f.Controller.State.Candidates[0].Id=="981001","Swap consumed an unsupported reserve.");
+                    f.AssertIsolated();
+                    return new {downloads=f.DownloadCalls};
+                }
+            });
+            foreach(string mode in new[]{"hover","apply","preview","library","diagnostic","safety"})
+            {
+                Check(results,"compatibility_rechecked_on_"+mode,delegate
+                {
+                    string data=Path.Combine(fixtureRoot,"compat-"+mode);
+                    DateTime now=SteamPreparationTime(15,10,0);
+                    var state=new AppState {BatchId=Schedule.Due(now),SeedImported=true};
+                    var card=ImportScene25Fixture(data,"994001");
+                    state.Candidates.Add(card);
+                    state.Favorites.Add(card);
+                    Json.Write(Path.Combine(data,"state.json"),state);
+                    Json.Write(Path.Combine(data,"config.json"),new PickerConfig {WallpaperExe=Path.Combine(data,"we","offline.exe")});
+                    SetFixtureEngine(data,"2.9.23");
+                    int scans=0;
+                    var bridge=new SteamPreparationBridge();
+                    var preview=new PreviewVersionFixture();
+                    var ctl=new PickerController(data,()=>now,null,CancellationToken.None,mode=="diagnostic"?(WallpaperBridge)preview:bridge,
+                        null,(path,token)=>{scans++;if(mode=="safety")throw new IOException("fixture refused");return Task.FromResult(0);});
+                    if(mode=="hover")ctl.AcquireHoverPreviewAsync(card.Id).GetAwaiter().GetResult().Dispose();
+                    if(mode=="diagnostic")
+                    {
+                        ctl.PreviewAsync(card.Id).GetAwaiter().GetResult();
+                        Require(ctl.State.Message=="独立预览窗口已打开。","Window success was presented as proof of rendering.");
+                    }
+                    else SetFixtureEngine(data,"2.8.52");
+                    string rejection=Rejected(()=>
+                    {
+                        if(mode=="hover")ctl.AcquireHoverPreviewAsync(card.Id).GetAwaiter().GetResult().Dispose();
+                        else if(mode=="apply")ctl.ApplyAsync(card.Id).GetAwaiter().GetResult();
+                        else if(mode=="library")ctl.PreviewLibraryAsync(card.Id).GetAwaiter().GetResult();
+                        else ctl.PreviewAsync(card.Id).GetAwaiter().GetResult();
+                    });
+                    var after=ctl.State.Candidates.Single();
+                    bool safety=mode=="safety";
+                    Require(!after.Ready&&after.SafetyBlocked==safety&&after.Stage==(safety?DownloadStage.Failed:DownloadStage.Incompatible),"Incorrect rejection state.");
+                    Require(rejection.Contains(safety?"WallpaperSafetyException":"WallpaperCompatibilityException")&&scans==1,"Incorrect failure type or scanner order.");
+                    Require(!ctl.Busy&&ctl.State.Choices.Count==0&&bridge.ApplyCalls==0&&bridge.PreviewCalls==0,"Rejected action reached engine or changed choices.");
+                    return new {mode,scans};
+                });
+            }
+        }
+
         static void RunReserveTests(List<TestResult> results,string fixtureRoot)
         {
+            RunControllerCompatibilityTests(results,fixtureRoot);
             foreach(string mode in new[]{"missing","malformed"})
             {
                 Check(results,"optional_seed_file_"+mode+"_does_not_block_first_batch",delegate

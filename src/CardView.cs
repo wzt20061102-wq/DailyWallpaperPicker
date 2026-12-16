@@ -421,7 +421,8 @@ namespace DailyWallpaperPicker
 
         internal static bool IsReady(Candidate item)
         {
-            return item != null && item.Ready && !item.SafetyBlocked && item.Stage != DownloadStage.Failed && String.IsNullOrEmpty(item.Error);
+            return item != null && item.Ready && !item.SafetyBlocked && item.Stage != DownloadStage.Failed
+                && item.Stage != DownloadStage.Incompatible && String.IsNullOrEmpty(item.Error);
         }
 
         private static string TopicLabel(string tag)
@@ -471,6 +472,8 @@ namespace DailyWallpaperPicker
         internal static string StatusText(Candidate item)
         {
             if (item.SafetyBlocked) return "安全检查未通过，已拦截。可换一张。";
+            if (item.Stage == DownloadStage.Incompatible)
+                return "版本不兼容，请更新 Wallpaper Engine 后重试，或换一张。";
             if (!String.IsNullOrWhiteSpace(item.Error))
             {
                 // Older saved failures may include raw exception types and local paths.
