@@ -24,6 +24,7 @@ internal static class WallpaperReadback {
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool ReadConsoleOutputCharacter(IntPtr output,StringBuilder text,uint count,Coord position,out uint read);
  [DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);
  sealed class Reply {
+  public bool empty {get;set;}
   public bool ok {get;set;}public string path {get;set;}public string error {get;set;}public int exitCode {get;set;}
   public string source {get;set;}public string createdUtc {get;set;}public string completedUtc {get;set;}
  }
@@ -53,14 +54,22 @@ internal static class WallpaperReadback {
    }
    if(reply.exitCode!=0)throw new IOException("getWallpaper returned "+reply.exitCode+".");
    string previous=null;
+   bool allBlank=true;
    for(int attempt=0;attempt<40;attempt++){
     var text=new StringBuilder(32768);uint read;
     if(!ReadConsoleOutputCharacter(console,text,32768,new Coord(0,0),out read))throw new Win32Exception(Marshal.GetLastWin32Error(),"Cannot read private console.");
-    string path=text.ToString().Trim(' ','\0','\r','\n','\t','"');
+    string raw=text.ToString().Trim(' ','\0','\r','\n','\t');
+    if(read==0||raw.Length!=0)allBlank=false;
+    string path=raw.Trim('"');
     if(ValidPath(path)&&String.Equals(path,previous,StringComparison.Ordinal)){reply.path=Path.GetFullPath(path);reply.ok=true;break;}
     previous=path;Thread.Sleep(50);
    }
-   if(!reply.ok)throw new IOException("getWallpaper did not return a valid current wallpaper path.");
+   // Keep the failure exit status for ordinary desktop operations. Only the
+   // wake check may distinguish a consistently blank buffer from bad output.
+   if(!reply.ok){
+    reply.empty=allBlank;
+    throw new IOException("getWallpaper did not return a valid current wallpaper path.");
+   }
   }catch(Exception ex){reply.ok=false;reply.error=ex.Message;}
   finally{
    if(console!=IntPtr.Zero&&console!=new IntPtr(-1))CloseHandle(console);FreeConsole();reply.completedUtc=DateTime.UtcNow.ToString("o");

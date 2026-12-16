@@ -23,6 +23,8 @@ namespace DailyWallpaperPicker
             lock(sync)
             {
                 state.Paused=value;
+                wakeRevision++;
+                observedPlayback=null;
                 state.MessageSeverity=MessageSeverity.Info;
                 state.Message=value?"每日推荐已暂停；当前壁纸不会改变。":"每天 "+ReminderText+" 提醒，已恢复提前准备。";
                 Save();

@@ -95,12 +95,15 @@ namespace DailyWallpaperPicker
                         var window=new PickerWindow(controller);
                         app.MainWindow=window;
                         if(args.Contains("--test-scale"))window.SetTestScale(Double.Parse(Get(args,"--test-scale","1"),System.Globalization.CultureInfo.InvariantCulture));
+                        var wake=new WakeMonitor(controller.ObservePlaybackAsync,controller.RecoverAfterWakeAsync,
+                            message=>LogLifecycle(controller,"WAKE "+message));
                         bool exiting=false;
                         string exitReason="application";
                         Action quitApp=()=>
                         {
                             if(exiting)return;
                             exiting=true;
+                            wake.Dispose();
                             controller.HidePreview();
                             lifetime.Cancel();
                             Processes.Shutdown();
@@ -117,6 +120,7 @@ namespace DailyWallpaperPicker
                         app.SessionEnding+=(s,e)=>
                         {
                             exitReason="session-ending-"+e.ReasonSessionEnding;
+                            wake.Dispose();
                             LogLifecycle(controller,"SESSION ENDING "+e.ReasonSessionEnding);
                             lifetime.Cancel();
                             Processes.Shutdown();
@@ -164,11 +168,13 @@ namespace DailyWallpaperPicker
                             timer.Start();
                             if(args.Contains("--show"))window.ShowPicker(false);
                             if(!check())return;
+                            wake.Start(window);
                             await controller.TickAsync();
                             check();
                         };
                         app.Exit+=(s,e)=>
                         {
+                            wake.Dispose();
                             timer.Stop();
                             controller.HidePreview();
                             lifetime.Cancel();

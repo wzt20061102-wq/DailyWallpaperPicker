@@ -182,6 +182,8 @@ namespace DailyWallpaperPicker
             bool saveFailed=false;
             lock(sync)
             {
+                wakeRevision++;
+                observedPlayback=state.Paused?null:wallpaper.ConfirmedPlayback;
                 state.Choices.RemoveAll(x=>x.Id==c.Id);
                 state.Choices.Insert(0,new Choice
                 {

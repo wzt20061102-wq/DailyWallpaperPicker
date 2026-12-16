@@ -14,7 +14,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 namespace DailyWallpaperPicker
 {
-    public class WallpaperBridge
+    public partial class WallpaperBridge
     {
         readonly CancellationToken lifetime;
         readonly string exe;
@@ -80,7 +80,7 @@ namespace DailyWallpaperPicker
             object value;
             return parent!=null&&parent.TryGetValue(key,out value)?value as Dictionary<string,object>:null;
         }
-        ConfigSnapshot ReadConfig()
+        ConfigSnapshot ReadConfig(bool forWake=false)
         {
             string file=Path.Combine(Path.GetDirectoryName(exe),"config.json");
             try
@@ -93,12 +93,16 @@ namespace DailyWallpaperPicker
                     if(before!=after)continue;
                     var data=Json.Decode<Dictionary<string,object>>(text);
                     var user=Child(data,Environment.UserName);
+                    if(forWake&&user==null)return null;
                     if(user==null)user=data.Values.OfType<Dictionary<string,object>>().FirstOrDefault(v=>v.ContainsKey("general"));
-                    var selections=Child(Child(Child(user,"general"),"wallpaperconfig"),"selectedwallpapers");
+                    var desktop=Child(Child(user,"general"),"wallpaperconfig");
+                    var selections=Child(desktop,"selectedwallpapers");
+                    if(forWake&&(selections==null||selections.Count!=1||desktop.ContainsKey("playlist")))return null;
                     var monitor=Child(selections,"Monitor0");
                     if(monitor==null&&selections!=null&&selections.Count==1)monitor=Child(selections,"Monitor1");
                     object value;
                     if(monitor==null||!monitor.TryGetValue("file",out value)||String.IsNullOrWhiteSpace(Convert.ToString(value)))return null;
+                    if(forWake&&(monitor.Count!=1||!(value is string)||!Path.IsPathRooted((string)value)))return null;
                     return new ConfigSnapshot
                     {
                         Path=Path.GetFullPath(Convert.ToString(value)),Hash=CacheStore.HashString(text),WriteUtc=after
@@ -134,6 +138,7 @@ namespace DailyWallpaperPicker
         }
         sealed class LiveReply
         {
+            public bool empty { get; set; }
             public bool ok
             {
                 get;
@@ -165,14 +170,9 @@ namespace DailyWallpaperPicker
                 set;
             }
         }
-        async Task<Readback> ReadCurrent()
+        // Observations must not give cleanup or desktop switching a trusted read.
+        async Task<LiveReply> QueryPlaybackAsync(CancellationToken token)
         {
-            ForgetRead();
-            lock(gate)
-            {
-                trustedConfig=null;
-                trustedProject=null;
-            }
             string helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"WallpaperReadback.exe");
             string jobs=Path.Combine(Path.GetTempPath(),"DailyWallpaperPicker","readback");
             Directory.CreateDirectory(jobs);
@@ -181,14 +181,41 @@ namespace DailyWallpaperPicker
             try
             {
                 if(!File.Exists(helper))throw new IOException("实时壁纸读取组件缺失。");
-                var run=await Processes.Run(helper,"--exe "+Processes.Quote(exe)+" --output "+Processes.Quote(response),Path.GetDirectoryName(helper),15,lifetime,false).ConfigureAwait(false);
+                var run=await Processes.Run(helper,"--exe "+Processes.Quote(exe)+" --output "+Processes.Quote(response),Path.GetDirectoryName(helper),15,token,false).ConfigureAwait(false);
                 int exitCode=run.ExitCode;
                 if(!File.Exists(response))throw new IOException("实时壁纸读取没有返回结果。");
                 var result=Json.Read<LiveReply>(response);
-                if(result!=null&&!result.ok&&result.error=="getWallpaper did not return a valid current wallpaper path.")
-                    throw new IOException("Wallpaper Engine 没有返回正在播放的壁纸。请先在引擎里恢复播放，再重试。");
                 DateTime created;
-                if(result==null||!result.ok||exitCode!=0||result.exitCode!=0||result.source!="private-console-buffer"||String.IsNullOrWhiteSpace(result.path)||!Path.IsPathRooted(result.path)||!DateTime.TryParse(result.createdUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out created)||created.ToUniversalTime()<started)throw new IOException("实时壁纸读取失败："+(result==null?"无效结果":result.error??"结果不完整或已过期"));
+                if(result==null||result.source!="private-console-buffer"||result.exitCode!=0||
+                    !DateTime.TryParse(result.createdUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out created)||
+                    created.ToUniversalTime()<started)throw new IOException("实时壁纸读取失败，结果不完整或已过期。");
+                if(!result.ok&&exitCode==1&&result.empty&&result.path==null&&
+                    result.error=="getWallpaper did not return a valid current wallpaper path.")return result;
+                if(!result.ok&&result.error=="getWallpaper did not return a valid current wallpaper path.")
+                    throw new IOException("Wallpaper Engine 没有返回正在播放的壁纸。请先在引擎里恢复播放，再重试。");
+                if(!result.ok||exitCode!=0||result.empty||String.IsNullOrWhiteSpace(result.path)||!Path.IsPathRooted(result.path))
+                    throw new IOException("实时壁纸读取失败，未得到有效路径。");
+                return result;
+            }
+            finally
+            {
+                try { if(File.Exists(response))File.Delete(response); }
+                catch(IOException) { }
+                catch(UnauthorizedAccessException) { }
+            }
+        }
+        async Task<Readback> ReadCurrent()
+        {
+            ForgetRead();
+            lock(gate)
+            {
+                trustedConfig=null;
+                trustedProject=null;
+            }
+            try
+            {
+                var result=await QueryPlaybackAsync(lifetime).ConfigureAwait(false);
+                if(result.empty)throw new IOException("Wallpaper Engine 没有返回正在播放的壁纸。请先在引擎里恢复播放，再重试。");
                 string path=Path.GetFullPath(result.path);
                 var config=ReadConfig();
                 lock(gate)
@@ -213,19 +240,6 @@ namespace DailyWallpaperPicker
                 }
                 log("getWallpaper LIVE FAILED; switching and cleanup blocked: "+ex.Message);
                 throw;
-            }
-            finally
-            {
-                try
-                {
-                    if(File.Exists(response))File.Delete(response);
-                }
-                catch(IOException)
-                {
-                }
-                catch(UnauthorizedAccessException)
-                {
-                }
             }
         }
         public virtual async Task<string> GetCurrent()
@@ -306,6 +320,7 @@ namespace DailyWallpaperPicker
         }
         public virtual async Task Apply(string project)
         {
+            ConfirmedPlayback=null;
             lifetime.ThrowIfCancellationRequested();
             WallpaperCompatibility.EnsureSupported(project,exe);
             if(System.Windows.Forms.Screen.AllScreens.Length!=1)throw new IOException("当前版本仅在单屏时切换；检测到多屏，已保持原壁纸。");
@@ -335,6 +350,7 @@ namespace DailyWallpaperPicker
                     if(FreshMatch(got,project,start,old.Config))
                     {
                         RememberConfirmed(got,project,start,old.Config);
+                        if(got.Live)CaptureConfirmedPlayback(project,got.Path);
                         log("APPLY VERIFIED "+(got.Live?"live stdout: ":"fresh saved config: ")+project);
                         return;
                     }
