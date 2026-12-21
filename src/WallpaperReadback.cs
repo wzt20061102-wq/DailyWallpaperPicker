@@ -15,11 +15,11 @@ using System.Web.Script.Serialization;
 // when stdout is redirected. Use a private hidden console, never a user's console.
 internal static class WallpaperReadback {
  [StructLayout(LayoutKind.Sequential)]struct Coord {public short X,Y;public Coord(short x,short y){X=x;Y=y;}}
- [DllImport("kernel32.dll",SetLastError=true)]static extern bool AllocConsole();
+ [DllImport("kernel32.dll")]static extern uint GetConsoleProcessList(out uint processId,uint count);
+ [DllImport("kernel32.dll")]static extern uint GetCurrentProcessId();
  [DllImport("kernel32.dll")]static extern bool FreeConsole();
  [DllImport("kernel32.dll")]static extern IntPtr GetConsoleWindow();
- [DllImport("user32.dll")]static extern bool ShowWindow(IntPtr window,int command);
- [DllImport("kernel32.dll")]static extern bool SetConsoleOutputCP(uint codePage);
+ [DllImport("kernel32.dll",SetLastError=true)]static extern bool SetConsoleOutputCP(uint codePage);
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr CreateFile(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool ReadConsoleOutputCharacter(IntPtr output,StringBuilder text,uint count,Coord position,out uint read);
  [DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);
@@ -39,14 +39,21 @@ internal static class WallpaperReadback {
   try{if(File.Exists(value))return true;string parent=Path.GetDirectoryName(value);return String.Equals(Path.GetFileName(value),"scene.json",StringComparison.OrdinalIgnoreCase)&&File.Exists(Path.Combine(parent,"scene.pkg"))&&File.Exists(Path.Combine(parent,"project.json"));}catch(ArgumentException){return false;}
  }
  static int Main(string[] args){
-  if(args.Length>0&&args[0]=="--preview-guard")return DailyWallpaperPicker.PreviewGuardHost.Run(args);
+  if(args.Length>0&&args[0]=="--preview-guard"){
+   FreeConsole();
+   return DailyWallpaperPicker.PreviewGuardHost.Run(args);
+  }
   var reply=new Reply{exitCode=-1,source="private-console-buffer",createdUtc=DateTime.UtcNow.ToString("o")};string outputFile=null;IntPtr console=IntPtr.Zero;
   try{
    string exe=Path.GetFullPath(Value(args,"--exe"));outputFile=Path.GetFullPath(Value(args,"--output"));
    if(File.Exists(outputFile))throw new IOException("Output already exists; a unique fresh output path is required.");
    if(!File.Exists(exe)||!RunningEngine(exe))throw new IOException("Wallpaper Engine is not running in this session.");
-   FreeConsole();if(!AllocConsole())throw new Win32Exception(Marshal.GetLastWin32Error(),"Cannot allocate private console.");
-   ShowWindow(GetConsoleWindow(),0);SetConsoleOutputCP(65001);
+   // CREATE_NO_WINDOW provides a private buffer before Main runs. Never allocate
+   // a window here, or change the code page of a caller's shared terminal.
+   uint owner;
+   if(GetConsoleWindow()!=IntPtr.Zero||GetConsoleProcessList(out owner,1)!=1||owner!=GetCurrentProcessId())
+    throw new InvalidOperationException("A private windowless console is required for wallpaper readback.");
+   if(!SetConsoleOutputCP(65001))throw new Win32Exception(Marshal.GetLastWin32Error());
    console=CreateFile("CONOUT$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);if(console==new IntPtr(-1))throw new Win32Exception(Marshal.GetLastWin32Error());
    using(var process=new Process()){
     process.StartInfo=new ProcessStartInfo(exe,"-control getWallpaper -monitor 0"){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden};

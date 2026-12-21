@@ -17,6 +17,19 @@ namespace DailyWallpaperPicker
         private static void ProcessPreviewRegressionTests(List<TestResult> results, string fixtureRoot)
         {
             PreviewDiagnosticsTests(results, fixtureRoot);
+            Check(results, "wallpaper_readback_uses_windowless_private_buffer", delegate
+            {
+                string root = Path.Combine(fixtureRoot, "readback"); Directory.CreateDirectory(root);
+                string runner = Assembly.GetExecutingAssembly().Location;
+                var result = Processes.Run(runner, "--fixture-process-preview " + Processes.Quote(root)
+                    + " readback", root, 15).GetAwaiter().GetResult();
+                Require(result.ExitCode == 0, "Readback fixture failed: " + result.Error);
+                var reply = Json.Read<Dictionary<string, object>>(Path.Combine(root, "reply.json"));
+                Require((bool)reply["ok"] && !(bool)reply["empty"] && (int)reply["exitCode"] == 0
+                    && (string)reply["source"] == "private-console-buffer" && (string)reply["path"] == runner,
+                    "A private console without a window must still return the engine's exact output.");
+                return new { windowless = true, realEngineUsed = false };
+            });
             Check(results, "process_timeout_includes_inherited_stdout_and_stderr", delegate { return PipeDeadlineCase(fixtureRoot, false); });
             Check(results, "process_cancellation_during_inherited_pipe_read_is_not_success", delegate { return PipeDeadlineCase(fixtureRoot, true); });
             Check(results, "process_normal_exit_preserves_output", delegate
@@ -138,6 +151,11 @@ namespace DailyWallpaperPicker
         [StructLayout(LayoutKind.Sequential)] struct NativeMessage { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x, y; public uint privateValue; }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcess(string app, StringBuilder command, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref StartupInfo startup, out ProcessInfo result);
         [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int kind);
+        [DllImport("kernel32.dll")] static extern bool FreeConsole();
+        [DllImport("kernel32.dll")] static extern bool AttachConsole(uint pid);
+        [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern bool WriteConsole(IntPtr handle, string text, int length, out int written, IntPtr reserved);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateWindowEx(uint exStyle, string cls, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr value);
         [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr window);
@@ -172,6 +190,19 @@ namespace DailyWallpaperPicker
         internal static bool TryRun(string[] args, out int exit)
         {
             exit = 0;
+            // Act like the engine: attach to the helper, then write to its actual screen buffer.
+            // Even an already hidden window has a handle, so the old show-then-hide code fails here.
+            if (args.Length == 4 && args[0] == "-control" && args[1] == "getWallpaper"
+                && args[2] == "-monitor" && args[3] == "0")
+            {
+                FreeConsole();
+                string value = Assembly.GetExecutingAssembly().Location;
+                int written;
+                if (!AttachConsole(UInt32.MaxValue) || GetConsoleWindow() != IntPtr.Zero
+                    || !WriteConsole(GetStdHandle(-11), value, value.Length, out written, IntPtr.Zero)
+                    || written != value.Length) exit = 3;
+                return true;
+            }
             // Only the copied fake engine receives these. It intentionally ignores the
             // close command so HWND cleanup itself must handle the late arrival.
             if (args.Length == 4 && args[0] == "-control" && args[1] == "closeWallpaper" && args[2] == "-location" && PreviewGuardHost.ValidTitle(args[3])) return true;
@@ -181,6 +212,16 @@ namespace DailyWallpaperPicker
                 string root = Path.GetFullPath(args[1]);
                 if (!Directory.Exists(root)) throw new IOException("Fixture directory is missing.");
                 string self = Assembly.GetExecutingAssembly().Location;
+                if (args[2] == "readback")
+                {
+                    // This runner acts as the running engine, and a second copy handles getWallpaper.
+                    string helper = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "WallpaperReadback.exe");
+                    var result = Processes.Run(helper, "--exe " + Processes.Quote(self) + " --output "
+                        + Processes.Quote(Path.Combine(root, "reply.json")), root, 12, CancellationToken.None, false)
+                        .GetAwaiter().GetResult();
+                    exit = result.ExitCode;
+                    return true;
+                }
                 if (args[2] == "run-guard-test")
                 {
                     ProcessBoundary.Begin(root);
